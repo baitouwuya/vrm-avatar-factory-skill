@@ -66,10 +66,10 @@ def probe_host() -> dict:
 
     tripo_cli = _first_existing([
         os.environ.get("TRIPO_CLI_JS"),
-        shutil.which("tripo"),
         r"D:\Environments\Node\global\node_modules\tripo-cli\dist\cli.js",
         Path.home() / "AppData/Roaming/npm/node_modules/tripo-cli/dist/cli.js",
         "/usr/local/lib/node_modules/tripo-cli/dist/cli.js",
+        shutil.which("tripo"),
     ])
 
     warudo = _first_existing([
