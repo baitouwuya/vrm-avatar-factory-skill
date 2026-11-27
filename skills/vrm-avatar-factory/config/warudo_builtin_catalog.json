@@ -1,0 +1,1054 @@
+{
+  "schema": 1,
+  "runtime": {
+    "steamBuild": "24066794",
+    "unity": "2021.3.45f2",
+    "websocket": "ws://127.0.0.1:19190/",
+    "sceneApi": {
+      "url": "http://localhost:19052/api/openedScene",
+      "openMethod": "PUT",
+      "verifyMethod": "GET",
+      "bodyKey": "name",
+      "tokenHeader": "X-Token",
+      "evidence": "Warudo.Core Context.StartServer, WebApiController.SetOpenedScene/GetOpenedScene route attributes and SetOpenedSceneRequest.name; EmbedIO HttpVerbs enum"
+    },
+    "websocketShape": {
+      "action": "string",
+      "data": "optional JSON value"
+    },
+    "characterUri": "character://data/Characters/Masked-Bunny-Warudo.vrm",
+    "duration": 42,
+    "fps": 30,
+    "captureLead": 2
+  },
+  "evidence": {
+    "animations": "Unity ResourceManager keys in globalgamemanagers, cross-checked against case-insensitive clip names in resources.assets; CorePlugin resolver authority resources and Resources.Load<AnimationClip>",
+    "types": "Cecil DataInput/FlowInput/FlowOutput and type attributes of the installed managed player",
+    "scene": "StreamingAssets/Scenes/DefaultScene.json; Warudo.Core DataInputPort.Deserialize and serialized layouts",
+    "pendulum": "StreamingAssets/PendulumPhysicsProfiles/Default.json; tracker-owned, IsSupported requires ProvideHeadTracking"
+  },
+  "types": {
+    "PlayCharacterIdleAnimationNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.PlayCharacterIdleAnimationNode",
+      "token": 33554816,
+      "typeId": "ca6ade7e-27b5-4344-b04a-b373c8b9c50e",
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Animation": "System.String",
+        "TransitionTime": "System.Single",
+        "TransitionEasing": "DG.Tweening.Ease",
+        "RestartIfPlaying": "System.Boolean",
+        "ResetIfPlaying": "System.Boolean",
+        "ResetToAnimation": "System.String",
+        "ResetRootMotion": "System.Boolean"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit",
+        "OnTransitionEnd"
+      ]
+    },
+    "PlayOneShotCharacterAnimationNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.PlayOneShotCharacterAnimationNode",
+      "token": 33554818,
+      "typeId": "3c8f47ba-5430-4061-8506-19812b4d2ec0",
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Animation": "System.String",
+        "TransitionTime": "System.Single",
+        "Weight": "System.Single",
+        "Speed": "System.Single",
+        "Masked": "System.Boolean",
+        "MaskedBodyParts": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+AnimationMaskedBodyPart[]",
+        "Additive": "System.Boolean"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit",
+        "OnAnimationEnd"
+      ]
+    },
+    "SetAssetRotationNode": {
+      "assembly": "Warudo.Plugins.Core.dll", "type": "Warudo.Plugins.Core.Nodes.SetAssetRotationNode",
+      "token": 33554758, "typeId": "f0c0f757-cb1d-4c08-bfe2-3ed29537209d",
+      "inputs": {"Asset": "Warudo.Plugins.Core.Assets.GameObjectAsset", "Rotation": "UnityEngine.Vector3", "TransitionTime": "System.Single", "TransitionEasing": "DG.Tweening.Ease"},
+      "flowInputs": ["Enter"], "flowOutputs": ["Exit", "OnTransitionEnd"]
+    },
+    "SetCharacterBlendShapeNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.SetCharacterBlendShapeNode",
+      "token": 33554825,
+      "typeId": "979f57cc-4329-4e21-8b99-ddde1d72a0ea",
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "ApplyToAllSkinnedMeshes": "System.Boolean",
+        "TargetSkinnedMesh": "System.String",
+        "UseVRMBlendShapeProxy": "System.Boolean",
+        "BlendShape": "System.String",
+        "Value": "System.Single",
+        "TransitionTime": "System.Single",
+        "TransitionEasing": "DG.Tweening.Ease"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit",
+        "OnTransitionEnd"
+      ]
+    },
+    "SetCharacterOverlappingAnimationPropertyNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.SetCharacterOverlappingAnimationPropertyNode",
+      "token": 33554828,
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Layer": "System.String"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "SetCharacterOverlappingAnimationSourceNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.SetCharacterOverlappingAnimationSourceNode",
+      "token": 33554829,
+      "typeId": "289c8876-b1b9-4b03-a5a0-9c194f6ac9e9",
+      "inputs": {
+        "Source": "System.String",
+        "TransitionTime": "System.Single",
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Layer": "System.String"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "SetCharacterOverlappingAnimationSpeedNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.SetCharacterOverlappingAnimationSpeedNode",
+      "token": 33554830,
+      "typeId": "15ca2fae-33da-4df8-b06b-2d40884c1468",
+      "inputs": {
+        "Speed": "System.Single",
+        "TransitionTime": "System.Single",
+        "TransitionEasing": "DG.Tweening.Ease",
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Layer": "System.String"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "SetCharacterOverlappingAnimationWeightNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.SetCharacterOverlappingAnimationWeightNode",
+      "token": 33554831,
+      "typeId": "7fe92970-5d54-46b3-895d-2c075bf6c98c",
+      "inputs": {
+        "Weight": "System.Single",
+        "TransitionTime": "System.Single",
+        "TransitionEasing": "DG.Tweening.Ease",
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Layer": "System.String"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "ToggleCharacterExpressionNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.ToggleCharacterExpressionNode",
+      "token": 33554835,
+      "typeId": "527c264c-3e95-416d-abdf-a2a20d18c095",
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Expression": "System.String",
+        "IsTransient": "System.Boolean",
+        "Action": "Warudo.Core.Data.ToggleAction"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "ToggleCharacterMeshesNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.ToggleCharacterMeshesNode",
+      "token": 33554836,
+      "typeId": "e931f780-e41e-40ce-96d0-a4d47ca64853",
+      "inputs": {
+        "Character": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "Meshes": "System.String[]",
+        "Action": "Warudo.Core.Data.ToggleAction"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "ToggleCameraNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.ToggleCameraNode",
+      "token": 33554853,
+      "typeId": "b0231d1a-a1c9-449a-82d3-7b343567bcc0",
+      "inputs": {
+        "Camera": "Warudo.Plugins.Core.Assets.Cinematography.CameraAsset",
+        "TransitionTime": "System.Single",
+        "TransitionEasing": "DG.Tweening.Ease"
+      },
+      "flowInputs": [
+        "Enter"
+      ],
+      "flowOutputs": [
+        "Exit",
+        "OnTransitionEnd"
+      ]
+    },
+    "OnWebSocketActionNode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.External.OnWebSocketActionNode",
+      "token": 33554976,
+      "typeId": "61445859-8471-4baa-88d6-b186773bd40d",
+      "inputs": {
+        "Action": "System.String",
+        "DataType": "Warudo.Plugins.Core.Nodes.External.WebSocketActionDataType"
+      },
+      "outputs": {
+        "BooleanData": "System.Boolean",
+        "IntegerData": "System.Int32",
+        "FloatData": "System.Single",
+        "StringData": "System.String",
+        "Vector3Data": "UnityEngine.Vector3",
+        "QuaternionData": "UnityEngine.Quaternion",
+        "BooleanListData": "System.Boolean[]",
+        "IntegerListData": "System.Int32[]",
+        "FloatListData": "System.Single[]",
+        "StringListData": "System.String[]",
+        "Vector3ListData": "UnityEngine.Vector3[]",
+        "QuaternionListData": "UnityEngine.Quaternion[]",
+        "JTokenData": "Newtonsoft.Json.Linq.JToken"
+      },
+      "flowOutputs": [
+        "Exit"
+      ]
+    },
+    "WebSocketActionDataType": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Nodes.External.WebSocketActionDataType",
+      "token": 33554977,
+      "values": {
+        "None": 0,
+        "Boolean": 1,
+        "Integer": 2,
+        "Float": 3,
+        "String": 4,
+        "Vector3": 5,
+        "Quaternion": 6,
+        "BooleanList": 7,
+        "IntegerList": 8,
+        "FloatList": 9,
+        "StringList": 10,
+        "Vector3List": 11,
+        "QuaternionList": 12,
+        "JToken": 13
+      }
+    },
+    "PendulumPhysicsMixin": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.MotionCapture.PendulumPhysicsMixin",
+      "token": 33555047,
+      "inputs": {
+        "PendulumPhysicsEnabled": "System.Boolean",
+        "PendulumPhysicsIntensity": "System.Single",
+        "PendulumPhysics": "Warudo.Plugins.Core.Assets.MotionCapture.PendulumPhysicsMixin+PendulumPhysicsData[]"
+      }
+    },
+    "AffectedBoneData": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.MotionCapture.PendulumPhysicsMixin+PendulumPhysicsData+AffectedBoneData",
+      "token": 33555591,
+      "inputs": {
+        "Bones": "UnityEngine.HumanBodyBones[]",
+        "ChildTransforms": "System.String[]",
+        "OutputType": "Warudo.Plugins.Core.Assets.MotionCapture.PhysicsOutputType",
+        "ResetChildTransforms": "System.Boolean",
+        "Axes": "Warudo.Plugins.Core.Assets.MotionCapture.Axes",
+        "Intensity1D": "System.Single",
+        "Intensity2D": "UnityEngine.Vector2",
+        "Intensity3D": "UnityEngine.Vector3",
+        "Offset1D": "System.Single",
+        "Offset2D": "UnityEngine.Vector2",
+        "Offset3D": "UnityEngine.Vector3"
+      }
+    },
+    "PhysicsInputType": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.MotionCapture.PhysicsInputType",
+      "token": 33555050,
+      "values": {
+        "HeadPositionX": 0,
+        "HeadPositionY": 1,
+        "HeadPositionZ": 2,
+        "HeadRotationX": 3,
+        "HeadRotationY": 4,
+        "HeadRotationZ": 5,
+        "BlendShape": 6
+      }
+    },
+    "DirectionalLightAsset": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Environment.DirectionalLightAsset",
+      "token": 33555054,
+      "typeId": "8aa033fb-9386-4d04-bec1-2ec67028f326",
+      "inputs": {
+        "Color": "UnityEngine.Color",
+        "Range": "System.Single",
+        "Intensity": "System.Single",
+        "AffectCharacters": "System.Boolean",
+        "AffectProps": "System.Boolean",
+        "AffectEnvironment": "System.Boolean",
+        "ShadowEnabled": "System.Boolean",
+        "ShadowIntensity": "System.Single",
+        "SoftShadows": "System.Boolean",
+        "ShadowBias": "System.Single",
+        "ShadowNormalBias": "System.Single",
+        "Enabled": "System.Boolean",
+        "Transform": "Warudo.Core.Data.Models.TransformData"
+      }
+    },
+    "EnvironmentAsset": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Environment.EnvironmentAsset",
+      "token": 33555055,
+      "typeId": "3b082c9c-fd34-41cb-82b6-2045a371dc83",
+      "inputs": {
+        "Source": "System.String",
+        "EnableLights": "System.Boolean",
+        "AllowLightsToAffectCharacters": "System.Boolean",
+        "AllowLightsToAffectProps": "System.Boolean",
+        "EnableAudioSources": "System.Boolean",
+        "EnablePostProcessingVolumes": "System.Boolean",
+        "EnvironmentLightingSourceOverride": "System.Boolean",
+        "EnvironmentLightingSource": "Warudo.Plugins.Core.Assets.Environment.EnvironmentAsset+EnvironmentLightingSourceType",
+        "SkyboxLightingIntensity": "System.Single",
+        "EnvironmentLightingColor": "UnityEngine.Color",
+        "EnvironmentReflectionsIntensityOverride": "System.Boolean",
+        "EnvironmentReflectionsIntensity": "System.Single",
+        "FogEnabledOverride": "System.Boolean",
+        "FogEnabled": "System.Boolean",
+        "FogColorOverride": "System.Boolean",
+        "FogColor": "UnityEngine.Color",
+        "FogDensityOverride": "System.Boolean",
+        "FogDensity": "System.Single",
+        "DoNotChangeGameObjectLayers": "System.Boolean",
+        "AutoDeactivatedCameraInEnvironment": "System.Boolean",
+        "Enabled": "System.Boolean",
+        "Transform": "Warudo.Core.Data.Models.TransformData"
+      }
+    },
+    "CameraAsset": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Cinematography.CameraAsset",
+      "token": 33555063,
+      "typeId": "6a05ecf3-1501-4cab-b9d7-84131b881a29",
+      "inputs": {
+        "ControlMode": "Warudo.Plugins.Core.Assets.Cinematography.CameraAsset+CameraControlMode",
+        "ControlSensitivity": "System.Single",
+        "ControllerInputEnabled": "System.Boolean",
+        "ControllerIndex": "Warudo.Plugins.Core.Events.ControllerIndex",
+        "ControllerSensitivity": "System.Single",
+        "ControllerInvertXAxis": "System.Boolean",
+        "ControllerInvertYAxis": "System.Boolean",
+        "FocusCharacter": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+        "FollowCharacter": "System.Boolean",
+        "FollowCharacterSpeed": "System.Single",
+        "FieldOfView": "System.Single",
+        "TransparentBackground": "System.Boolean",
+        "UseChromaKey": "System.Boolean",
+        "ChromaKeyColor": "UnityEngine.Color",
+        "RenderCharacters": "System.Boolean",
+        "RenderProps": "System.Boolean",
+        "RenderEnvironment": "System.Boolean",
+        "RenderScreen": "System.Boolean",
+        "NearClipPlane": "System.Single",
+        "FarClipPlane": "System.Single",
+        "OrthographicProjection": "System.Boolean",
+        "ForceClearBackground": "System.Boolean",
+        "SpoutOutput": "System.Boolean",
+        "NdiOutput": "System.Boolean",
+        "VirtualCamOutput": "System.Boolean",
+        "MirrorVirtualCamOutput": "System.Boolean",
+        "NoiseEnabled": "System.Boolean",
+        "NoiseAmplitude": "System.Single",
+        "NoiseFrequency": "System.Single",
+        "LUTTexture": "System.String",
+        "LUTIntensity": "System.Single",
+        "ACESTonemapping": "System.Boolean",
+        "Vibrance": "System.Single",
+        "Contrast": "System.Single",
+        "Brightness": "System.Single",
+        "Tint": "UnityEngine.Color",
+        "EnableBloom": "System.Boolean",
+        "BloomIntensity": "System.Single",
+        "BloomThreshold": "System.Single",
+        "BloomTint": "UnityEngine.Color",
+        "BloomDepthAttenuation": "System.Single",
+        "BloomNearAttenuationDistance": "System.Single",
+        "BloomHighQuality": "System.Boolean",
+        "EnableHBAO": "System.Boolean",
+        "HBAORadius": "System.Single",
+        "HBAOMaxRadiusPixels": "System.Int32",
+        "HBAOIntensity": "System.Single",
+        "HBAOColor": "UnityEngine.Color",
+        "HBAOHighQuality": "System.Boolean",
+        "EnableAnamorphicFlares": "System.Boolean",
+        "AnamorphicFlaresIntensity": "System.Single",
+        "AnamorphicFlaresThreshold": "System.Single",
+        "AnamorphicFlaresTint": "UnityEngine.Color",
+        "AnamorphicFlaresSpread": "System.Single",
+        "AnamorphicFlaresVertical": "System.Boolean",
+        "AnamorphicFlaresHighQuality": "System.Boolean",
+        "EnableDepthOfField": "System.Boolean",
+        "DepthOfFieldEnableFocusCharacter": "System.Boolean",
+        "DepthOfFieldFocusDistance": "System.Single",
+        "DepthOfFieldFocusSpeed": "System.Single",
+        "DepthOfFieldFocalLength": "System.Single",
+        "DepthOfFieldAperture": "System.Single",
+        "DepthOfFieldBokeh": "System.Boolean",
+        "DepthOfFieldBokehThreshold": "System.Single",
+        "DepthOfFieldBokehIntensity": "System.Single",
+        "DepthOfFieldHighQuality": "System.Boolean",
+        "EnableChromaticAberration": "System.Boolean",
+        "ChromaticAberrationIntensity": "System.Single",
+        "ChromaticAberrationSmoothing": "System.Single",
+        "LensDirtTexture": "System.String",
+        "LensDirtIntensity": "System.Single",
+        "LensDirtThreshold": "System.Single",
+        "EnableVignetting": "System.Boolean",
+        "VignettingColor": "UnityEngine.Color",
+        "VignettingFadeOut": "System.Single",
+        "VignettingBlink": "System.Single",
+        "EnableNightVision": "System.Boolean",
+        "NightVisionColor": "UnityEngine.Color",
+        "EnableBlur": "System.Boolean",
+        "BlurIntensity": "System.Single",
+        "EnablePixelate": "System.Boolean",
+        "PixelateIntensity": "System.Int32",
+        "OrbitRotation": "UnityEngine.Vector2",
+        "OrbitOffset": "UnityEngine.Vector3",
+        "Enabled": "System.Boolean",
+        "Transform": "Warudo.Core.Data.Models.TransformData"
+      }
+    },
+    "CameraControlMode": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Cinematography.CameraAsset+CameraControlMode",
+      "token": 33555457,
+      "values": {
+        "None": 0,
+        "FreeLook": 1,
+        "Orbit": 2
+      }
+    },
+    "CharacterAsset": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset",
+      "token": 33555068,
+      "typeId": "726ab674-a550-474e-8b92-66526a5ad55e",
+      "inputs": {
+        "TrackingEnabled": "System.Boolean",
+        "QuickCalibration": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+QuickCalibrationData",
+        "BlueprintNavigation": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+BlueprintNavigationData",
+        "Expressions": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData[]",
+        "DefaultBlendShapes": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+BlendShapeEntry[]",
+        "DefaultMaterialProperties": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+MaterialPropertyEntry[]",
+        "DefaultIdleAnimation": "System.String",
+        "OverlappingAnimations": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+OverlappingAnimationData[]",
+        "OverrideHandPoses": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+OverrideHandPosesData",
+        "BreathingEnabled": "System.Boolean",
+        "BreathingExertion": "System.Single",
+        "BreathingRate": "System.Single",
+        "SwayingEnabled": "System.Boolean",
+        "SwayingIntensity": "System.Single",
+        "OverlappingAnimationTransitionTime": "System.Single",
+        "AdditionalBoneOffsets": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+AdditionalBoneOffset[]",
+        "ApplyFootIK": "System.Boolean",
+        "DisableUnityRetargeting": "System.Boolean",
+        "LookAtEnabled": "System.Boolean",
+        "LookAtTarget": "Warudo.Plugins.Core.Assets.GameObjectAsset",
+        "LookAtWeight": "System.Single",
+        "LookAtEyesWeight": "System.Single",
+        "LookAtHeadWeight": "System.Single",
+        "LookAtBodyWeight": "System.Single",
+        "LookAtClampEyesWeight": "System.Single",
+        "LookAtClampHeadWeight": "System.Single",
+        "LookAtClampBodyWeight": "System.Single",
+        "SpineIK": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+SpineIKData",
+        "LeftHandIK": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+LimbIKData",
+        "RightHandIK": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+LimbIKData",
+        "LeftFootIK": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+LimbIKData",
+        "RightFootIK": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+LimbIKData",
+        "RagdollEnabled": "System.Boolean",
+        "AngularLimits": "System.Boolean",
+        "InternalCollisions": "System.Boolean",
+        "MuscleSpring": "System.Single",
+        "MuscleDamper": "System.Single",
+        "RagdollHighQuality": "System.Boolean",
+        "RagdollSmoothTime": "System.Single",
+        "RagdollMuscles": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+RagdollMuscleData[]",
+        "Meshes": "Warudo.Plugins.Core.Assets.MeshData`1<Warudo.Plugins.Core.Assets.Character.CharacterAsset>[]",
+        "UseMeshBounds": "System.Boolean",
+        "UseVrm10Instances": "System.Boolean",
+        "TrackingAssetIds": "System.String[]",
+        "TrackingGraphIds": "System.String[]",
+        "ExpressionKeyBindingGraphId": "System.String",
+        "Source": "System.String",
+        "Enabled": "System.Boolean",
+        "Transform": "Warudo.Core.Data.Models.TransformData"
+      }
+    },
+    "OverlappingAnimationData": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+OverlappingAnimationData",
+      "token": 33555475,
+      "inputs": {
+        "Enabled": "System.Boolean",
+        "Animation": "System.String",
+        "Weight": "System.Single",
+        "Speed": "System.Single",
+        "Masked": "System.Boolean",
+        "MaskedBodyParts": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+AnimationMaskedBodyPart[]",
+        "Additive": "System.Boolean",
+        "Looping": "System.Boolean",
+        "CustomLayerID": "System.String"
+      }
+    },
+    "AnimationMaskedBodyPart": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+AnimationMaskedBodyPart",
+      "token": 33555476,
+      "values": {
+        "Root": 0,
+        "Body": 1,
+        "Head": 2,
+        "LeftLeg": 3,
+        "RightLeg": 4,
+        "LeftArm": 5,
+        "RightArm": 6,
+        "LeftFingers": 7,
+        "RightFingers": 8,
+        "LeftFoot": 9,
+        "RightFoot": 10
+      }
+    },
+    "ExpressionData": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData",
+      "token": 33555494,
+      "inputs": {
+        "Name": "System.String",
+        "Layer": "System.Int32",
+        "DisableEyeBlinkTracking": "System.Boolean",
+        "EyeBlinkTrackingConstraintBlendShape": "System.String",
+        "DisableMouthTracking": "System.Boolean",
+        "MouthTrackingConstraintBlendShape": "System.String",
+        "DisableBrowTracking": "System.Boolean",
+        "BrowTrackingConstraintBlendShape": "System.String",
+        "IsBinary": "System.Boolean",
+        "BlendShapes": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+BlendShapeEntry[]",
+        "MaterialProperties": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+MaterialPropertyEntry[]",
+        "ConstrainedBlendShapes": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+ConstrainedBlendShapeEntry[]",
+        "ToggleGameObjects": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+ToggleGameObjectEntry[]",
+        "TriggerConditions": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+TriggerConditionEntry[]"
+      }
+    },
+    "ExpressionBlendShapeEntry": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+BlendShapeEntry",
+      "token": 33555617,
+      "inputs": {
+        "TargetSkinnedMesh": "System.String",
+        "BlendShape": "System.String",
+        "TargetValue": "System.Single",
+        "IsBinary": "System.Boolean",
+        "EnterDuration": "System.Single",
+        "EnterEase": "DG.Tweening.Ease",
+        "EnterDelay": "System.Single",
+        "ExitDuration": "System.Single",
+        "ExitEase": "DG.Tweening.Ease",
+        "ExitDelay": "System.Single"
+      }
+    },
+    "ToggleGameObjectEntry": {
+      "assembly": "Warudo.Plugins.Core.dll",
+      "type": "Warudo.Plugins.Core.Assets.Character.CharacterAsset+ExpressionData+ToggleGameObjectEntry",
+      "token": 33555620,
+      "inputs": {
+        "GameObjectPath": "System.String",
+        "Enabled": "System.Boolean"
+      }
+    },
+    "SerializedEntity": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedEntity",
+      "token": 33554503,
+      "fields": {
+        "id": "System.Guid",
+        "version": "System.Int64",
+        "dataInputs": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.SerializedDataInputPort>",
+        "triggers": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.SerializedTriggerPort>"
+      }
+    },
+    "SerializedGraph": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedGraph",
+      "token": 33554506,
+      "fields": {
+        "id": "System.Guid",
+        "enabled": "System.Boolean",
+        "name": "System.String",
+        "order": "System.Int32",
+        "group": "System.String",
+        "panningX": "System.Nullable`1<System.Single>",
+        "panningY": "System.Nullable`1<System.Single>",
+        "scaling": "System.Nullable`1<System.Single>",
+        "nodes": "System.Collections.Generic.Dictionary`2<System.Guid,Warudo.Core.Serializations.SerializedNode>",
+        "dataConnections": "System.Collections.Generic.List`1<Warudo.Core.Serializations.SerializedDataConnection>",
+        "flowConnections": "System.Collections.Generic.List`1<Warudo.Core.Serializations.SerializedFlowConnection>",
+        "properties": "Warudo.Core.Serializations.SerializedStructuredData"
+      }
+    },
+    "SerializedDataConnection": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedDataConnection",
+      "token": 33554508,
+      "fields": {
+        "outputNode": "System.Guid",
+        "inputNode": "System.Guid",
+        "outputPort": "System.String",
+        "inputPort": "System.String"
+      }
+    },
+    "SerializedFlowConnection": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedFlowConnection",
+      "token": 33554509,
+      "fields": {
+        "outputNode": "System.Guid",
+        "inputNode": "System.Guid",
+        "outputPort": "System.String",
+        "inputPort": "System.String"
+      }
+    },
+    "SerializedNode": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedNode",
+      "token": 33554510,
+      "fields": {
+        "typeId": "System.String",
+        "name": "System.String",
+        "dataOutputs": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.SerializedDataOutputPort>",
+        "flowInputs": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.SerializedFlowInputPort>",
+        "flowOutputs": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.SerializedFlowOutputPort>",
+        "x": "System.Single",
+        "y": "System.Single"
+      }
+    },
+    "SerializedDataInputPort": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedDataInputPort",
+      "token": 33554516,
+      "fields": {
+        "type": "System.String",
+        "typeKind": "Warudo.Core.TypeKind",
+        "defaultValue": "System.String",
+        "value": "System.String",
+        "properties": "Warudo.Core.Data.DataInputProperties"
+      }
+    },
+    "SerializedScene": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedScene",
+      "token": 33554522,
+      "fields": {
+        "name": "System.String",
+        "appVersion": "System.String",
+        "selectedAssetId": "System.Guid",
+        "selectedGraphId": "System.Guid",
+        "assets": "System.Collections.Generic.List`1<Warudo.Core.Serializations.SerializedAsset>",
+        "assetHierarchy": "Warudo.Core.Serializations.HierarchyNode",
+        "graphs": "System.Collections.Generic.List`1<Warudo.Core.Serializations.SerializedGraph>",
+        "graphHierarchy": "Warudo.Core.Serializations.HierarchyNode",
+        "plugins": "System.Collections.Generic.Dictionary`2<System.String,Warudo.Core.Serializations.PluginSceneData>"
+      }
+    },
+    "SerializedStructuredData": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Serializations.SerializedStructuredData",
+      "token": 33554525,
+      "fields": {
+        "header": "System.String",
+        "collapsed": "System.Boolean"
+      }
+    },
+    "ToggleAction": {
+      "assembly": "Warudo.Core.dll",
+      "type": "Warudo.Core.Data.ToggleAction",
+      "token": 33554662,
+      "values": {
+        "Toggle": 0,
+        "Enable": 1,
+        "Disable": 2
+      }
+    }
+  },
+  "animations": {
+    "agia_idle_angry_01_hands_on_waist": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_angry_01_hands_on_waist"
+    },
+    "agia_idle_angry_02_fists_front": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_angry_02_fists_front"
+    },
+    "agia_idle_boyish_01_right_hand_on_neck": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_boyish_01_right_hand_on_neck"
+    },
+    "agia_idle_brave_01_hand_on_chest": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_brave_01_hand_on_chest"
+    },
+    "agia_idle_calm_01_hands_on_back": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_calm_01_hands_on_back"
+    },
+    "agia_idle_calm_02_hands_on_front": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_calm_02_hands_on_front"
+    },
+    "agia_idle_cat_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_cat_01"
+    },
+    "agia_idle_classy_01_left_hand_on_waist": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_classy_01_left_hand_on_waist"
+    },
+    "agia_idle_concern_01_right_hand_front": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_concern_01_right_hand_front"
+    },
+    "agia_idle_cry": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_cry"
+    },
+    "agia_idle_cute_01_hands_on_front": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_cute_01_hands_on_front"
+    },
+    "agia_idle_cute_02_hands_stick_out": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_cute_02_hands_stick_out"
+    },
+    "agia_idle_cute_03_leaning_forward": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_cute_03_leaning_forward"
+    },
+    "agia_idle_deny_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_deny_01"
+    },
+    "agia_idle_energetic_01_right_fist_up": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_energetic_01_right_fist_up"
+    },
+    "agia_idle_energetic_02_right_hand_piece": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_energetic_02_right_hand_piece"
+    },
+    "agia_idle_energetic_03_flex": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_energetic_03_flex"
+    },
+    "agia_idle_fedup_01_slouching": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_fedup_01_slouching"
+    },
+    "agia_idle_fedup_02_right_hand_on_face": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_fedup_02_right_hand_on_face"
+    },
+    "agia_idle_generic_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_generic_01"
+    },
+    "agia_idle_laugh_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_laugh_01"
+    },
+    "agia_idle_pitiable_01_right_hand_on_back_head": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_pitiable_01_right_hand_on_back_head"
+    },
+    "agia_idle_point_finger_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_point_finger_01"
+    },
+    "agia_idle_sexy_01_right_hand_pointy_finger": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_sexy_01_right_hand_pointy_finger"
+    },
+    "agia_idle_sexy_02_pose": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_sexy_02_pose"
+    },
+    "agia_idle_sexy_03_lean_forward": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_sexy_03_lean_forward"
+    },
+    "agia_idle_stress_01_hands_on_back_head": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_stress_01_hands_on_back_head"
+    },
+    "agia_idle_surprise_01_hands_open_front": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_surprise_01_hands_open_front"
+    },
+    "agia_idle_think_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_think_01"
+    },
+    "agia_idle_what_01": {
+      "group": "idle",
+      "uri": "character-animation://resources/animations/agia/01_idles/agia_idle_what_01"
+    },
+    "agia_layer_laugh_down_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_laugh_down_01"
+    },
+    "agia_layer_laugh_up_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_laugh_up_01"
+    },
+    "agia_layer_look_away_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_look_away_01"
+    },
+    "agia_layer_look_away_angry_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_look_away_angry_01"
+    },
+    "agia_layer_nod_once_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_nod_once_01"
+    },
+    "agia_layer_nod_twice_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_nod_twice_01"
+    },
+    "agia_layer_shake_body_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_shake_body_01"
+    },
+    "agia_layer_shake_head_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_shake_head_01"
+    },
+    "agia_layer_surprise_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_surprise_01"
+    },
+    "agia_layer_swing_body_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_swing_body_01"
+    },
+    "agia_layer_tilt_neck_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_tilt_neck_01"
+    },
+    "agia_layer_turn_left_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_turn_left_01"
+    },
+    "agia_layer_turn_right_01": {
+      "group": "layer",
+      "uri": "character-animation://resources/animations/agia/02_layers/agia_layer_turn_right_01"
+    },
+    "agia_other_cat_01_emote_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_cat_01_emote_01"
+    },
+    "agia_other_cute_02_emote_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_cute_02_emote_01"
+    },
+    "agia_other_enegetic_02": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_enegetic_02"
+    },
+    "agia_other_point_finger_01_emote": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_point_finger_01_emote"
+    },
+    "agia_other_run_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_run_01"
+    },
+    "agia_other_walk_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_walk_01"
+    },
+    "agia_other_wave_arm_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_wave_arm_01"
+    },
+    "agia_other_wave_hand_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_wave_hand_01"
+    },
+    "agia_other_wave_hands_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_wave_hands_01"
+    },
+    "agia_other_what_01_emote_01": {
+      "group": "gesture",
+      "uri": "character-animation://resources/animations/agia/03_others/agia_other_what_01_emote_01"
+    },
+    "short_dance_01": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_01"
+    },
+    "short_dance_02": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_02"
+    },
+    "short_dance_03": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_03"
+    },
+    "short_dance_04": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_04"
+    },
+    "short_dance_05": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_05"
+    },
+    "short_dance_06": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_06"
+    },
+    "short_dance_07": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_07"
+    },
+    "short_dance_08": {
+      "group": "dance",
+      "uri": "character-animation://resources/animations/dancemocap/short_dance_08"
+    },
+    "ka_idle07_spinningjump": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle07_spinningjump"
+    },
+    "ka_idle13_dance01": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle13_dance01"
+    },
+    "ka_idle14_dance02": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle14_dance02"
+    },
+    "ka_idle16_wavehands": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle16_wavehands"
+    },
+    "ka_idle23_dance03": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle23_dance03"
+    },
+    "ka_idle24_dance04": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle24_dance04"
+    },
+    "ka_idle44_greetingbow": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle44_greetingbow"
+    },
+    "ka_idle45_wavehandslightly": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle45_wavehandslightly"
+    },
+    "ka_idle57_dance05": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle57_dance05"
+    },
+    "ka_idle58_dance06": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle58_dance06"
+    },
+    "ka_idle63_dance05": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle63_dance05"
+    },
+    "ka_idle63_dance05_end": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle63_dance05_end"
+    },
+    "ka_idle63_dance05_loop": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle63_dance05_loop"
+    },
+    "ka_idle63_dance05_start": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle63_dance05_start"
+    },
+    "ka_idle63_dance05_to_dance06": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle63_dance05_to_dance06"
+    },
+    "ka_idle64_dance06": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle64_dance06"
+    },
+    "ka_idle64_dance06_end": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle64_dance06_end"
+    },
+    "ka_idle64_dance06_loop": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle64_dance06_loop"
+    },
+    "ka_idle64_dance06_start": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle64_dance06_start"
+    },
+    "ka_idle64_dance06_to_dance05": {
+      "group": "kawaii",
+      "uri": "character-animation://resources/animations/kawaiianimations/ka_idle64_dance06_to_dance05"
+    }
+  }
+}

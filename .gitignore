@@ -1,0 +1,17 @@
+# Local machine config & runtime caches
+skills/vrm-avatar-factory/config/env.json
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+*.blend1
+*.blend2
+*.log
+.DS_Store
+Thumbs.db
+
+# Generated character workspaces (keep out of skill repo)
+characters/
+workdirs/
+output/
+tmp/

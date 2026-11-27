@@ -1,0 +1,100 @@
+---
+name: vrm-avatar-factory
+description: >-
+  End-to-end production pipeline and integrated CLI toolset for turning 2D character
+  art (or existing VRM bases for re-outfitting) into production-grade VRM 1.0 avatars
+  with VRoid base sculpting, Tripo P2/SmartUV/PBR generation, landmark-relative Blender
+  rigging, MToon1 linear exposure & skin parity, VRM 1.0 SpringBone physics, identity
+  skeleton normalization, fresh-import multi-pose QA, and optional Warudo real-time
+  verification. Use this skill whenever creating, re-outfitting, rigging, debugging,
+  or QA-testing a VRM 1.0 anime/stylized avatar.
+---
+
+# VRM Avatar Factory (Progressive-Disclosure Skill)
+
+> **Design Principle**: Reason from **first-principles geometric invariants** and tune declaratively via JSON specs (`character_spec.json`) using the bundled executable scripts in [`./scripts/`](./scripts/). **Do NOT load every reference file upfront** — read only the specific `references/` or `references/deep-dives/` file required by your current stage or observed defect.
+
+---
+
+## 1. Fast-Path Execution Topology (Target: 35–45 min)
+
+```text
+[01 🔒 Stage 0A] One-shot env probe + Avatar-only T-Pose 4-view + proportion solve
+        │
+        ├──► [02A ⚡ Stage 0B] VRoid sculpt / transparent innerwear (or skip if re-outfitting)
+        │        └──► [03A 🔗 Stage 0C] Red/Blue overlay IoU + skeleton landmarks (loop if off)
+        │
+        ├──► [02B ⚡ Stage 1A] Outfit & modular parts Tripo P2 clay + Smart UV  (parallel w/ 02A & 02C)
+        │
+        └──► [02C ⚡ Stage 1B] 4K/8K PBR texturing + chroma-mannequin hair isolation & batch review
+                 │
+                 ▼ (converge)
+        [03B+04A+04B 🔗 Stage 2] Single Blender run: fit + strip + seam-safe rig + SpringBone + MToon1 + identity-skeleton VRM 1.0 export
+                 │
+                 ▼ (chain immediately)
+        [05 🔗 Stage 3] Fresh-import headless Blender QA (68° standing + 5 poses + 15-substep high knee)
+                 │ (if gate fails → hot-iterate Stage 2 via JSON specPatch in ~2 min)
+                 ▼
+        [06+07 🔗 Stage 4] Optional Warudo real-time 3-point studio showcase (WARUDO_NORMALIZE_TRIGGERS == 0) + 50/50 delivery
+```
+
+### Route Selection
+- **New Avatar from 2D Art (`full_new`)**: Run `01 → (02A→03A) ∥ 02B ∥ 02C → 03B..04B → 05 → 06..07`.
+- **Re-Outfit Existing VRM (`reoutfit`)**: Skip `02A` VRoid sculpting; run [`scripts/strip_vrm_outfit.py`](./scripts/strip_vrm_outfit.py) on the source VRM, then `03A → 01 (dress on base views) → 02B/02C → Stage 2 → Stage 3`.
+- **Hot-Iterate Rig / Physics / Material**: Edit ONLY JSON spec (`fit_overrides`, `physics_spec`, `material_stylization`) and re-run **Stage 2 + Stage 3** (~2 min). Never patch the 450 KB `stage2_fit_rig_vrm.py` unless a reproduced traceback proves a real script bug.
+
+---
+
+## 2. Non-Negotiable Rules & 5 Universal Invariants
+
+0. **Avatar-Only Sanitation (Stage 0A / 1A Mandatory)**: Completely strip all **handheld items** (weapons, axes, staffs, books, bags), **floating pets/companions**, and **detached floating VFX/sparkles** from source art. Keep both hands empty and open in T-Pose so arm-span measurement, finger topology, and rigging stay clean.
+1. **Invariant 01 — Cross-Material Skin Parity**: Isolate unstripped module skin onto a dedicated **normal-map-free** material inheriting the exact base-body MToon1 `baseColorFactor / shadeColorFactor / shadingShiftFactor / shadingToonyFactor / giEqualizationFactor` (`skin_tone_parity == PASS`).
+2. **Invariant 02 — Linear-Space Highlight Headroom**: MToon1 `baseColorFactor` is **linear** (`0.85` linear ≈ `0.93` sRGB). Keep bright/white garments in `[0.62, 0.70]` linear (`highlight_clipping_ratio < 5%`) and NEVER run global binary despill on skin or colored cloth.
+3. **Invariant 03 — Relative Anatomical Anchors**: Zero hardcoded meters. Anchor all cutoffs, collar clearances, hem seams, wig alignment, and colliders to measured skeleton landmarks (`neck.z`, `upperArm.z`, `chest.z`, `hips.z`, `upperLeg.z`, `height`).
+4. **Invariant 04 — Natural-Pose & Pure-Geometry QA**: Never trust T-Pose alone. Always verify in a **fresh Blender import** across 68° relaxed standing + 5 poses (including **15-substep continuous 75° high knee**): `pose_base_poke_count == 0`, `front_backface_hole_count == 0`, `hair_forehead_gap <= 0.045 m`, `|hair_crown_x_offset_m| <= 0.012 m`, `effective_physics_sway >= 3.0°`.
+5. **Invariant 05 — Surface-Fitted Colliders & Identity Skeleton**: Bind hanging chains to surface-sampled `Adaptive_*` colliders (excluding T-Pose sleeves for hair) with **root-inclusive** `rest_overlap == 0.0` (`min_clearance >= +5 mm`). Always normalize exported VRM 1.0 skeletons to identity local rotations (`non_identity_human_bones == 0`, `non_identity_spring_joints == 0`) so UniVRM/Warudo never flips downward gravity upward.
+
+---
+
+## 3. Progressive-Disclosure Reference Router (Load On Demand Only)
+
+| When you need… | Open ONLY this file |
+| :--- | :--- |
+| Exact CLI flags, concurrency caps (`Stage 0A = 1`, `Stage 1 = parallel`), and per-stage gates | [`references/01-stage-playbook.md`](./references/01-stage-playbook.md) |
+| Full 5 invariants, numeric QA dictionary, and all 14 root-cause failure modes | [`references/02-invariants-and-qa-gates.md`](./references/02-invariants-and-qa-gates.md) |
+| Ready-to-adapt declarative JSON recipes (VRoid, oversized, fitted, long hair/ears/ahoge, A-line skirt, MToon1) | [`references/03-recipes-and-specs.md`](./references/03-recipes-and-specs.md) |
+| Installing Blender, VRM Add-on, VRoid Studio, `vrm-ctl`, `tripo-cli`, Warudo, or writing `config/env.json` | [`references/04-external-tools-setup.md`](./references/04-external-tools-setup.md) |
+| Starter templates for `config/env.json` or `character_spec.json` | [`templates/env.example.json`](./templates/env.example.json) / [`templates/character_spec.example.json`](./templates/character_spec.example.json) |
+| **Deep-Dive** · Wig off-center, protruding bangs, flat back skull, or forehead poke | [`references/deep-dives/wig-head-fit-trilemma.md`](./references/deep-dives/wig-head-fit-trilemma.md) |
+| **Deep-Dive** · Hair/skirt flipping 180° upward or floating in Warudo / Unity | [`references/deep-dives/warudo-gravity-flip.md`](./references/deep-dives/warudo-gravity-flip.md) |
+| **Deep-Dive** · Lateral/animal/elf ears stiff, split-deformed, rubbery, or swept backward | [`references/deep-dives/lateral-ears-cartilage.md`](./references/deep-dives/lateral-ears-cartilage.md) |
+| **Deep-Dive** · Long curved ahoge stiff/truncated, or hair floating on invisible T-Pose sleeve shelf | [`references/deep-dives/ahoge-and-ghost-sleeve.md`](./references/deep-dives/ahoge-and-ghost-sleeve.md) |
+| **Deep-Dive** · Wide A-line skirt crumpling on legs or failing 75° high-knee test | [`references/deep-dives/aline-skirt-and-high-knee.md`](./references/deep-dives/aline-skirt-and-high-knee.md) |
+| **Deep-Dive** · Pipeline taking > 60 min — optimizing concurrency & cutting rework 3× | [`references/deep-dives/oneshot-3x-speedup.md`](./references/deep-dives/oneshot-3x-speedup.md) |
+
+---
+
+## 4. Integrated Executable Scripts (`./scripts/`)
+
+First run **once** per machine to generate `config/env.json`:
+```bash
+python skills/vrm-avatar-factory/scripts/env_check.py
+```
+
+| Stage | Integrated Script | Purpose |
+| :--- | :--- | :--- |
+| Setup | [`scripts/env_check.py`](./scripts/env_check.py) | One-shot host probe writing `config/env.json` |
+| Shared | [`scripts/common.py`](./scripts/common.py) | Shared config/spec/process helpers |
+| Stage 0A | [`scripts/stage0_tpose_ref.py`](./scripts/stage0_tpose_ref.py) | Avatar-only T-Pose reference generator, proportion solver & VRoid matcher |
+| Stage 0B | [`scripts/stage0_vroid_base.py`](./scripts/stage0_vroid_base.py) | Native `vrm-ctl`/`vroid-ctl` declarative sculpting & transparent innerwear |
+| Stage 0B (Reoutfit) | [`scripts/strip_vrm_outfit.py`](./scripts/strip_vrm_outfit.py) | Strip old outfit meshes from an existing VRM while preserving base rig/face |
+| Stage 0C | [`scripts/stage0_audit_base.py`](./scripts/stage0_audit_base.py) | Headless Blender base VRM auditor & 4-view orthographic renderer |
+| Stage 1A/1B | [`scripts/stage1_tripo_gen.py`](./scripts/stage1_tripo_gen.py) | Pixel-locked 4-view turnaround (avatar-only) + Tripo P2 clay + Smart UV + 4K/8K PBR |
+| Stage 1B | [`scripts/stage1_mesh_review.py`](./scripts/stage1_mesh_review.py) | Batch 4-view clay & textured mesh review renderer |
+| Stage 2 | [`scripts/stage2_fit_rig_vrm.py`](./scripts/stage2_fit_rig_vrm.py) | Core assembly engine: fit, strip, seam-safe rig, SpringBone, MToon1 & identity-skeleton VRM 1.0 export |
+| Stage 3 | [`scripts/stage3_qa.py`](./scripts/stage3_qa.py) | Fresh-import VRM 1.0 structural, pure-geometry & multi-pose studio QA |
+| Stage 4 | [`scripts/stage4_warudo_showcase.py`](./scripts/stage4_warudo_showcase.py) | Warudo 3-point studio real-time recorder & contact sheet generator |
+| Stage 4 (Unity C#) | [`scripts/warudo/FactorySafePoseRuntime.cs`](./scripts/warudo/FactorySafePoseRuntime.cs) | Warudo safe-core pose guard + `IsLateral` cartilage ear liveliness |
+| Helpers | [`scripts/make_overlay_and_grid.py`](./scripts/make_overlay_and_grid.py) | Sub-second 4-panel Red/Blue overlay, 50/50 compare & contact sheets |
+
+> **Human-Friendly Visual Reference**: Open [`../../docs/index.html`](../../docs/index.html) directly in any browser (100% offline, Light Mode) for the interactive 11-node Graph View, visual before/after thumbnails, and collapsible deep-dive cards.

@@ -1,0 +1,83 @@
+{
+  "slug": "example-anime-avatar",
+  "title": "Example Anime Avatar",
+  "gender": "female",
+  "height_cm": 156.0,
+  "skin_hex": "#F4D9C8",
+  "design_sheet": "./refs/design_sheet.png",
+  "design_views": {
+    "front": "./refs/design_front.png",
+    "back": "./refs/design_back.png"
+  },
+  "design_description": "Describe ONLY the avatar's hairstyle, wearable outfit, and footwear. Explicitly omit any handheld weapons/books/bags, floating pets, or detached magic VFX.",
+  "back_details": "Describe rear hair silhouette, collar/back bodice, waist ribbons/bow, skirt back, and footwear heels.",
+  "export_texture_max_px": 2048,
+  "fit_overrides": {
+    "hide_base_head": false,
+    "base_clearance_m": 0.004,
+    "seat_front_overhang": true,
+    "front_seat_min_alpha": 0.85,
+    "bangs_clearance_m": 0.014,
+    "cranium_tuck_m": 0.016,
+    "crown_tuck_m": 0.022
+  },
+  "outfit_weight_tuning": {
+    "skirt_leg_follow": 0.0,
+    "smooth_torso_leg_seam": true,
+    "weight_smooth_iters": 10
+  },
+  "physics_spec": {
+    "gravity_dir": [0, 0, -1],
+    "post_smooth_iters": 6,
+    "bob_hair": {
+      "enabled": true,
+      "chains": 9,
+      "bones_per_chain": 4,
+      "az_start_deg": -8,
+      "az_end_deg": 188,
+      "weight_blend": 0.96,
+      "surface_clearance_m": 0.016,
+      "stiffness": 0.44,
+      "stiffness_tip": 0.26,
+      "drag": 0.42,
+      "gravity_power": 0.28,
+      "hit_radius": 0.012
+    },
+    "skirt": {
+      "enabled": true,
+      "allow_long_skirt": true,
+      "waist_offset_torso": 0.04,
+      "chains": 12,
+      "bones_per_chain": 5,
+      "weight_blend": 0.95,
+      "stiffness": 0.48,
+      "stiffness_tip": 0.30,
+      "drag": 0.46,
+      "gravity_power": 0.34,
+      "hit_radius": 0.020
+    }
+  },
+  "modules": [
+    {
+      "name": "outfit_body",
+      "operation": "multiview-to-model",
+      "turnaround_mode": "pixel_locked_tpose",
+      "geometry_model": "P2-20260801",
+      "texture_model": "v3.5-20260815",
+      "texture_resolution": "8K",
+      "face_limit": 50000,
+      "rotation_deg": [0, 0, -90],
+      "cut_interleg_bridges": false
+    },
+    {
+      "name": "hair_ears",
+      "operation": "multiview-to-model",
+      "turnaround_mode": "pixel_locked_head",
+      "geometry_model": "P2-20260801",
+      "texture_model": "v3.5-20260815",
+      "texture_resolution": "4K",
+      "face_limit": 40000,
+      "rotation_deg": [0, 0, -90]
+    }
+  ]
+}

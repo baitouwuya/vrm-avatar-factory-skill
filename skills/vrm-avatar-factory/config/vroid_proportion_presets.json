@@ -1,0 +1,64 @@
+{
+  "_comment": "Verified VRoid body/WholeBody slider map & design-matched proportion presets. Always match the design sheet's actual head-to-body and leg-length ratio at Stage 0 instead of copying tall-legged defaults (+0.28 legs / -0.37 torso)!",
+  "slider_reference": {
+    "body/WholeBody/003": "头部大小 (Head Size, higher = bigger cute head)",
+    "body/WholeBody/004": "头部宽度 (Head Width)",
+    "body/WholeBody/006": "颈部长度 (Neck Length)",
+    "body/WholeBody/007": "颈部前后宽度 (Neck Depth)",
+    "body/WholeBody/008": "颈部宽度 (Neck Width)",
+    "body/WholeBody/011": "肩宽 (Shoulder Width)",
+    "body/WholeBody/012": "胸部大小 (Chest Size)",
+    "body/WholeBody/013": "胸部厚度 (Chest Depth)",
+    "body/WholeBody/016": "手臂长度 (Arm Length)",
+    "body/WholeBody/017": "手指粗细 (Finger Thickness)",
+    "body/WholeBody/018": "手部大小 (Hand Size)",
+    "body/WholeBody/019": "躯干长度 (Torso Length)",
+    "body/WholeBody/020": "腰部大小 (Waist Size)",
+    "body/WholeBody/021": "腿长 (Leg Length — NEVER leave +0.28 for cute/doll proportions!)",
+    "body/WholeBody/022": "脚部大小 (Foot Size)"
+  },
+  "presets": {
+    "doll_chibi_5head": {
+      "description": "Recommended for cute blind-box / doll bunny designs (4.8-5.2 head ratio, compact legs, larger head/hood).",
+      "height_cm": 142.0,
+      "params": {
+        "domain": "body",
+        "changes": [
+          { "id": "body/WholeBody/003", "value": 0.65 },
+          { "id": "body/WholeBody/004", "value": 0.08 },
+          { "id": "body/WholeBody/006", "value": -0.22 },
+          { "id": "body/WholeBody/007", "value": -16 },
+          { "id": "body/WholeBody/008", "value": -15 },
+          { "id": "body/WholeBody/011", "value": -0.32 },
+          { "id": "body/WholeBody/012", "value": -0.50 },
+          { "id": "body/WholeBody/013", "value": 0.15 },
+          { "id": "body/WholeBody/016", "value": -0.18 },
+          { "id": "body/WholeBody/017", "value": -0.30 },
+          { "id": "body/WholeBody/018", "value": -0.12 },
+          { "id": "body/WholeBody/019", "value": -0.12 },
+          { "id": "body/WholeBody/020", "value": -0.20 },
+          { "id": "body/WholeBody/021", "value": -0.55 },
+          { "id": "body/WholeBody/022", "value": 0.15 }
+        ]
+      }
+    },
+    "anime_teen_6head": {
+      "description": "Balanced 6-head anime girl proportion (natural waist, moderate legs).",
+      "height_cm": 152.0,
+      "params": {
+        "domain": "body",
+        "changes": [
+          { "id": "body/WholeBody/003", "value": 0.28 },
+          { "id": "body/WholeBody/004", "value": 0.0 },
+          { "id": "body/WholeBody/006", "value": -0.15 },
+          { "id": "body/WholeBody/011", "value": -0.25 },
+          { "id": "body/WholeBody/012", "value": -0.45 },
+          { "id": "body/WholeBody/016", "value": -0.06 },
+          { "id": "body/WholeBody/019", "value": -0.18 },
+          { "id": "body/WholeBody/021", "value": -0.15 },
+          { "id": "body/WholeBody/022", "value": 0.0 }
+        ]
+      }
+    }
+  }
+}
