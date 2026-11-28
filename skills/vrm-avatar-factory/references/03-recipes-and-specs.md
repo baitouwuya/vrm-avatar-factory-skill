@@ -174,6 +174,46 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
 
 ---
 
+## 7. Long Back-Combed Hair, Plumb-Line Front Tendrils, Pleated Skirt & Under-Sleeve AO Delight
+- Use `anchor_x_by_chroma_chin: true` when one-sided head ornaments (flowers/ribbons/horns) would bias wig X-centering.
+- Use `comb_back_hair` + `full_body_outfit_clearance: true` so back hair sweeps cleanly behind the virtual 72° lowered-arm/puffy-sleeve corridor BEFORE SpringBones are built, while front cheek tendrils drape straight down off the bust apex via the monotonic gravity plumb-line envelope.
+- Use `subdivide_long_skirt_edges: true` on tall pleated skirts (cuts weight cliffs >95%) and `delight_under_sleeve_ao: true` on puffy/bell sleeves to remove Tripo-baked dark gray underside shadows while preserving gold embroidery.
+- Stage 3 automatically renders High-Contrast `qa_semantic_flatcolor.png` (unlit semantic flat-color) & `qa_clipping_diff_map.png` (red=clip, blue=float) via `qa_high_contrast.py`.
+
+```json
+{
+  "fit_overrides": {
+    "anchor_x_by_chroma_chin": true,
+    "full_body_outfit_clearance": true,
+    "subdivide_long_skirt_edges": true,
+    "comb_back_hair": {
+      "enabled": true,
+      "rear_margin_m": 0.030,
+      "flank_sweep_m": 0.024,
+      "x_gather_ratio": 0.44
+    }
+  },
+  "cloth_overrides": {
+    "delight_under_sleeve_ao": true
+  },
+  "physics_spec": {
+    "bob_hair": {
+      "chains": 10,
+      "bones_per_chain": 6,
+      "az_start_deg": 24,
+      "az_end_deg": 156,
+      "stiffness": 0.28,
+      "stiffness_tip": 0.14,
+      "drag": 0.34,
+      "gravity_power": 0.50,
+      "hit_radius": 0.018
+    }
+  }
+}
+```
+
+---
+
 ## 6. MToon1 Skin Parity & Linear Exposure Calibration
 
 ```json

@@ -2107,6 +2107,19 @@ def main():
     effective_physics_sway = evaluate_effective_physics_sway(sanity, physics_metrics)
     cmp_png = build_input_vs_output_sheet(args.spec, args.outdir / "textured_Front.png", args.outdir / "qa_input_vs_output.png", env_python)
 
+    high_contrast_qa = None
+    try:
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import qa_high_contrast as qhc
+        high_contrast_qa = qhc.run_high_contrast_qa(
+            scene, camera, center, height, armature, objects, pb, glb_mat_map, args.outdir, env_python
+        )
+    except Exception as exc:
+        log("high_contrast_qa skipped due to error:", exc)
+        high_contrast_qa = {"error": str(exc)}
+
     qa_failures: list[str] = []
     qa_warnings: list[str] = []
 
@@ -2173,6 +2186,21 @@ def main():
             f"effective_physics_sway frozen: impulse_delta_deg={effective_physics_sway['impulse_delta_deg']:.2f}deg < 3.0deg"
         )
 
+    if isinstance(high_contrast_qa, dict) and "poses" in high_contrast_qa:
+        hc_stand = high_contrast_qa["poses"].get("stand_72", {})
+        hc_twist = high_contrast_qa["poses"].get("twist_wave", {})
+        if int(hc_stand.get("clip_arms_verts", 0)) >= 250:
+            qa_failures.append(
+                f"high_contrast_arm_skewer_stand72: {hc_stand['clip_arms_verts']} hair verts penetrating lowered arms/sleeves"
+            )
+        elif high_contrast_qa.get("alerts"):
+            for alert in high_contrast_qa["alerts"]:
+                qa_warnings.append(f"high_contrast: {alert}")
+        if int(hc_twist.get("clip_arms_verts", 0)) >= 350:
+            qa_failures.append(
+                f"high_contrast_arm_skewer_twist: {hc_twist['clip_arms_verts']} hair verts penetrating arms in twist+wave"
+            )
+
     all_failures = [*sanity["failures"], *qa_failures]
     all_warnings = [*sanity.get("warnings", []), *qa_warnings]
     overall_passed = bool(sanity["passed"] and not qa_failures)
@@ -2204,6 +2232,7 @@ def main():
         "dynamic_spring_safety": dynamic_spring_safety,
         "hair_forehead_gap": hair_forehead_gap,
         "effective_physics_sway": effective_physics_sway,
+        "high_contrast_qa": high_contrast_qa,
     }
     (args.outdir / "qa_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     log(json.dumps(report, indent=2))
