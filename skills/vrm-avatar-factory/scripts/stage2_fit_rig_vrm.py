@@ -875,7 +875,8 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
             force_z = max(float(neck_p.z) + 0.78 * neck_to_head, float(head_p_nk.z) - 0.33 * neck_to_head)
         is_dark_cloth = vcol.max(axis=1) < 0.42
         neck_max_x = float(cfg.get("neck_max_x_m", 0.062 * h_scale))
-        neck_cand = (xa < neck_max_x) & (P[:, 2] > neck_cut_z) & (d_body < 0.022 * h_scale) & (~is_dark_cloth) & (color_ok | (P[:, 2] > force_z))
+        force_cap = (xa < neck_max_x) & (P[:, 2] > force_z) & (d_body < 0.045 * h_scale)
+        neck_cand = ((xa < neck_max_x) & (P[:, 2] > neck_cut_z) & (d_body < 0.022 * h_scale) & (~is_dark_cloth) & color_ok) | force_cap
         if cfg.get("clean_collar_rim", False):
             # Catch ONLY warm-peach pink skin triangles hugging the top rim of a dark high collar (never white/ivory cloth!)
             rim_cand = (
@@ -2726,8 +2727,9 @@ def ensure_outfit_cull_back_solidity(obj, armature, names, module: dict) -> dict
     return stats
 
 
-def clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module: dict) -> dict:
-    """Prevent high-collar outfit geometry from rising above VRoid's real chin and swallowing the neck."""
+def clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module: dict, body_obj=None) -> dict:
+    """Prevent high-collar outfit geometry from rising above VRoid's real chin and swallowing the neck,
+    and optionally snug gaping rear/side collar openings cleanly onto the VRoid neck/trapezius."""
     if face_obj is None:
         return {"clamped_verts": 0, "skipped": True}
     cfg = dict(module.get("collar_clamp") or {})
@@ -2753,6 +2755,8 @@ def clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module: dict)
     collar_lift_m = float(cfg.get("collar_lift_m", 0.0))
     max_front_z = chin_z - front_clearance
     max_back_z = chin_z + back_clearance
+    if "max_back_z_from_neck_m" in cfg:
+        max_back_z = min(max_back_z, float(neck_p.z) + float(cfg["max_back_z_from_neck_m"]) * h_scale)
     base_z = min(sh_z + 0.16 * neck_to_head, neck_p.z - 0.34 * neck_to_head)
 
     P = world_coords_np(obj)
@@ -2792,7 +2796,123 @@ def clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module: dict)
         hard = front_mask & (collar_r < collar_r_max * 0.85) & (P[:, 2] > max_front_z)
         P[hard, 2] = max_front_z
         clamped = int(apply_mask.sum())
-    if lifted or clamped:
+
+    # Optional: snugly wrap gaping rear/side collar rim around VRoid Body neck/trapezius (eliminates hollow red bowl!)
+    # while pushing any collar rim vertex dipping inside Body cleanly outward (+6mm) so pose_base_poke == 0!
+    snug_stats = {}
+    if bool(cfg.get("snug_to_neck", False)) and body_obj is not None:
+        bme = body_obj.data
+        bme.calc_loop_triangles()
+        bm_w = body_obj.matrix_world
+        b_pts_w = [bm_w @ v.co for v in bme.vertices]
+        b_keep = [
+            tuple(t.vertices)
+            for t in bme.loop_triangles
+            if max(b_pts_w[t.vertices[0]].z, b_pts_w[t.vertices[1]].z, b_pts_w[t.vertices[2]].z) >= float(neck_p.z) - 0.14 * h_scale
+        ]
+        if b_keep:
+            b_bvh = BVHTree.FromPolygons(b_pts_w, b_keep, all_triangles=True)
+            neck_b = np.array(
+                [tuple(p) for p in b_pts_w if (float(neck_p.z) + 0.004 * h_scale) <= p.z <= (float(neck_p.z) + 0.045 * h_scale) and abs(p.x - cx) < 0.055 * h_scale],
+                dtype=np.float64,
+            )
+            neck_cy = float(0.5 * (neck_b[:, 1].min() + neck_b[:, 1].max())) if len(neck_b) >= 8 else float(neck_p.y)
+            snug_z0 = float(cfg.get("snug_z_start_m", float(neck_p.z) - 0.016 * h_scale))
+            snug_z1 = float(cfg.get("snug_z_full_m", float(neck_p.z) + 0.014 * h_scale))
+            snug_r_max = float(cfg.get("snug_r_max_m", 0.095 * h_scale))
+            snug_r_full = float(cfg.get("snug_r_full_m", 0.066 * h_scale))
+            tgt_clear = float(cfg.get("snug_target_clear_m", 0.0065 * h_scale))
+            min_clear = float(cfg.get("snug_min_clear_m", 0.0060 * h_scale))
+            front_max_clear = float(cfg.get("snug_front_max_clear_m", 0.016 * h_scale))
+            pull_str = float(cfg.get("snug_pull_strength", 0.90))
+
+            r_snug = np.hypot(P[:, 0] - cx, P[:, 1] - neck_cy)
+            cand_idx = np.flatnonzero((P[:, 2] > snug_z0 - 0.008 * h_scale) & (r_snug < snug_r_max))
+            pulled_in = 0
+            pushed_out = 0
+            w_smooth = np.zeros(len(P), dtype=np.float64)
+            for vi in cand_idx:
+                pz = float(P[vi, 2])
+                py = float(P[vi, 1])
+                pr = float(r_snug[vi])
+                tz = float(np.clip((pz - snug_z0) / max(snug_z1 - snug_z0, 1e-4), 0.0, 1.0))
+                tz = tz * tz * (3.0 - 2.0 * tz)
+                rf = float(np.clip((snug_r_max - pr) / max(snug_r_max - snug_r_full, 1e-4), 0.0, 1.0))
+                rf = rf * rf * (3.0 - 2.0 * rf)
+                if rf <= 1e-4:
+                    continue
+                loc, nrm, _, _d = b_bvh.find_nearest(Vector(P[vi]))
+                if loc is None:
+                    continue
+                n_vec = np.array((nrm.x, nrm.y, nrm.z), dtype=np.float64)
+                l_vec = np.array((loc.x, loc.y, loc.z), dtype=np.float64)
+                sd = float(np.dot(P[vi] - l_vec, n_vec))
+                # Preserve sculpted front marigold brooch & chest jabot (y < neck_cy - 0.032) while snugging rear & side collar!
+                y_back = float(np.clip((py - (neck_cy - 0.032 * h_scale)) / (0.038 * h_scale), 0.0, 1.0))
+                y_back = y_back * y_back * (3.0 - 2.0 * y_back)
+                if sd < min_clear and rf > 0.05:
+                    # Collar rim dipping inside VRoid neck/clavicle: push cleanly outside (+min_clear)
+                    push_w = min(1.0, rf * max(tz, float(np.clip((pz - (snug_z0 - 0.008 * h_scale)) / 0.015, 0.0, 1.0))))
+                    tgt = l_vec + n_vec * (min_clear + 0.0005)
+                    P[vi] = P[vi] * (1.0 - push_w) + tgt * push_w
+                    pushed_out += 1
+                    w_smooth[vi] = max(w_smooth[vi], 0.5 * push_w)
+                elif tz > 1e-4:
+                    # Rear/side collar gaping wide behind neck -> pull smoothly onto neck/trapezius + tgt_clear
+                    if y_back > 0.02 and sd > tgt_clear:
+                        w_p = tz * rf * y_back * pull_str
+                        tgt = l_vec + n_vec * tgt_clear
+                        P[vi] = P[vi] * (1.0 - w_p) + tgt * w_p
+                        pulled_in += 1
+                        w_smooth[vi] = max(w_smooth[vi], tz * rf * y_back)
+                    elif y_back <= 0.02 and sd > front_max_clear and pz > float(neck_p.z) + 0.006 * h_scale:
+                        w_p = tz * rf * 0.45
+                        tgt = l_vec + n_vec * front_max_clear
+                        P[vi] = P[vi] * (1.0 - w_p) + tgt * w_p
+                        pulled_in += 1
+                        w_smooth[vi] = max(w_smooth[vi], 0.4 * tz * rf)
+
+            # Positionally welded Laplacian smooth strictly over snugged collar rim (8 passes)
+            if pulled_in or pushed_out:
+                me_c = obj.data
+                n_v = len(P)
+                vkeys = [
+                    (int(round(P[k, 0] * 4000.0)), int(round(P[k, 1] * 4000.0)), int(round(P[k, 2] * 4000.0)))
+                    for k in range(n_v)
+                ]
+                k_to_v: dict[tuple[int, int, int], list[int]] = {}
+                for k, vk in enumerate(vkeys):
+                    k_to_v.setdefault(vk, []).append(k)
+                adj_c = [set() for _ in range(n_v)]
+                for e in me_c.edges:
+                    a, b = int(e.vertices[0]), int(e.vertices[1])
+                    if w_smooth[a] > 1e-3 or w_smooth[b] > 1e-3:
+                        for sa in k_to_v[vkeys[a]]:
+                            adj_c[sa].add(b)
+                        for sb in k_to_v[vkeys[b]]:
+                            adj_c[sb].add(a)
+                act = np.flatnonzero(w_smooth > 1e-3)
+                for _ in range(8):
+                    P_next = P.copy()
+                    for vi in act:
+                        nbs = [nb for nb in adj_c[vi] if nb != vi]
+                        if nbs:
+                            avg = P[nbs].mean(axis=0)
+                            lam = 0.35 * float(w_smooth[vi])
+                            P_next[vi] = P[vi] * (1.0 - lam) + avg * lam
+                    P = P_next
+                # Final safety pass: never let smoothing pull any collar vert closer than min_clear to Body!
+                for vi in act:
+                    loc, nrm, _, _d = b_bvh.find_nearest(Vector(P[vi]))
+                    if loc is not None:
+                        n_vec = np.array((nrm.x, nrm.y, nrm.z), dtype=np.float64)
+                        l_vec = np.array((loc.x, loc.y, loc.z), dtype=np.float64)
+                        sd = float(np.dot(P[vi] - l_vec, n_vec))
+                        if sd < min_clear:
+                            P[vi] = l_vec + n_vec * (min_clear + 0.0005)
+            snug_stats = {"pulled_in": pulled_in, "pushed_out": pushed_out, "neck_cy": round(neck_cy, 4)}
+
+    if lifted or clamped or snug_stats.get("pulled_in") or snug_stats.get("pushed_out"):
         write_coords_np(obj, P)
 
     after_front_max = float(P[front_mask, 2].max()) if front_mask.any() else 0.0
@@ -2803,6 +2923,7 @@ def clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module: dict)
         "neck_visible_gap_cm": round((chin_z - after_front_max) * 100.0, 2) if after_front_max > 0 else 0.0,
         "lifted_verts": lifted,
         "clamped_verts": clamped,
+        "snug_to_neck": snug_stats,
     }
     log("collar chin-clearance:", stats)
     return stats
@@ -3554,11 +3675,37 @@ def hide_and_sink_base_surface(
         covered = np.zeros(nv, dtype=bool)
         poke_sink = np.zeros(nv, dtype=np.float64)
 
+        head_p_occ = landmark(armature, names, "head") if "head" in names else None
+        head_y_occ = float(head_p_occ.y) if head_p_occ is not None else 0.0
+        head_z_occ = float(head_p_occ.z) if head_p_occ is not None else (neck_z + neck_to_head)
+        neck_keep_below = float(neck_keep_below_m) if neck_keep_below_m is not None else (0.56 * neck_to_head)
+        neck_keep_r = float(neck_keep_radius_m) if neck_keep_radius_m is not None else (0.056 * h_scale)
+        neck_keep_y_max = head_y_occ + 0.050 * h_scale
+        do_neck_seal = (not hide_head) and ("body" in low_name) and (neck_keep_below > 0.0)
+
         for i in range(nv):
             w = pos[i]
             n = nrm[i]
             if hide_head and hood_objects and w.z > neck_z + 0.012:
                 covered[i] = True
+                continue
+            # Neck-to-Collarbone Visibility Seal: keep VRoid neck, trapezius & upper clavicle skin 100% solid
+            # through the open blouse collar (NEVER hide via loose Rule #3/#4 proximity or wide-ray!).
+            if do_neck_seal and abs(w.x - cx) < neck_keep_r and (neck_z - neck_keep_below) <= w.z < (neck_z + 1.50 * neck_to_head) and (w.y <= neck_keep_y_max):
+                if w.z >= neck_z + 0.018 * h_scale:
+                    # Exposed upper neck: keep 100% anatomical & un-sunk
+                    continue
+                # Collar-tucked lower neck / trapezius / clavicle: keep visible, ONLY apply tight inward recess if cloth wraps/intersects!
+                if tree is not None:
+                    hit_in_n = tree.ray_cast(w - n * 0.0003, -n, 0.032)
+                    if hit_in_n[0] is not None and hit_in_n[1].dot(n) > -0.10:
+                        covered[i] = True
+                        poke_sink[i] = max(poke_sink[i], hit_in_n[3] + 0.0035)
+                    else:
+                        hit_out_n = tree.ray_cast(w + n * 0.0005, n, 0.025)
+                        if hit_out_n[0] is not None and hit_out_n[3] < 0.0040:
+                            covered[i] = True
+                            poke_sink[i] = max(poke_sink[i], 0.0040 - hit_out_n[3])
                 continue
             side_name = "left" if (w.x - cx) * left_sign >= 0.0 else "right"
             # Keep VRoid articulated hands & fingers intact ONLY on bare-hand or gloved-hand sides; occlude inside armored gauntlet hands!
@@ -3658,37 +3805,35 @@ def hide_and_sink_base_surface(
             deep |= np.array([p.z > neck_z + 0.028 for p in pos], dtype=bool)
         elif not hide_head and "body" in low_name and any(m.get("strip_mannequin_face") for m in []):
             pass
+        neck_keep = np.zeros(nv, dtype=bool)
         if (not hide_head) and ("body" in low_name) and tree is not None:
-            head_p_occ = landmark(armature, names, "head") if "head" in names else None
-            head_y_occ = float(head_p_occ.y) if head_p_occ is not None else 0.0
-            head_z_occ = float(head_p_occ.z) if head_p_occ is not None else (neck_z + neck_to_head)
             # Body's bald scalp & rear occipital skull sit strictly inside hair_ears (VRoid Face provides real face/ears!)
             deep |= np.array(
                 [(p.z > neck_z + 1.65 * neck_to_head) or (p.z > head_z_occ - 0.01 * h_scale and p.y > head_y_occ + 0.020 * h_scale) for p in pos],
                 dtype=bool,
             )
-            # Keep slender VRoid neck cylinder intact down into the collar opening (never leave a square neck-base cutout!)
-            neck_keep_below = float(neck_keep_below_m) if neck_keep_below_m is not None else (0.56 * neck_to_head)
-            neck_keep_r = float(neck_keep_radius_m) if neck_keep_radius_m is not None else (0.056 * h_scale)
+            # Keep slender VRoid neck + trapezius + upper collarbone intact down into the collar opening (never leave a hollow neck cutout!)
             neck_keep = np.array(
-                [abs(p.x - cx) < neck_keep_r and (neck_z - neck_keep_below) < p.z < (neck_z + 1.50 * neck_to_head) and (p.y <= head_y_occ + 0.032 * h_scale) for p in pos],
+                [abs(p.x - cx) < neck_keep_r and (neck_z - neck_keep_below) <= p.z < (neck_z + 1.50 * neck_to_head) and (p.y <= neck_keep_y_max) for p in pos],
                 dtype=bool,
             )
             # Never sink exposed upper neck skin inward (prevents VRoid mouth/throat inner cavity poking through neck!)
             neck_exposed = np.array(
-                [abs(p.x - cx) < neck_keep_r and (neck_z + 0.16 * neck_to_head) < p.z < (neck_z + 1.50 * neck_to_head) and (p.y <= head_y_occ + 0.032 * h_scale) for p in pos],
+                [abs(p.x - cx) < neck_keep_r and (neck_z + 0.16 * neck_to_head) < p.z < (neck_z + 1.50 * neck_to_head) and (p.y <= neck_keep_y_max) for p in pos],
                 dtype=bool,
             )
-            deep &= ~neck_keep
             covered &= ~neck_exposed
             poke_sink[neck_exposed] = 0.0
         if occlude_full_torso and ("body" in low_name):
-            # Full-bodice + stand-collar outfits: hide covered torso/bust/upper-back + lower neck strictly inside the stand collar!
+            # Full-bodice + stand-collar outfits: hide covered torso/bust/upper-back strictly below neck_keep seal!
             torso_hi_z = neck_z - float(neck_keep_below_m) if (neck_keep_below_m is not None and float(neck_keep_below_m) < 0.0) else (neck_z - 0.008 * h_scale)
             deep |= np.array(
                 [abs(p.x - cx) < sh_x + 0.035 * h_scale and (hips_z - 0.05 * h_scale) < p.z < torso_hi_z for p in pos],
                 dtype=bool,
             )
+        # Apply neck_keep visibility seal AFTER occlude_full_torso so collarbone/trapezius inside the open collar NEVER get hidden!
+        if neck_keep.any():
+            deep &= ~neck_keep
         if full_tights:
             deep |= np.array([p.z < hips_z - 0.025 for p in pos], dtype=bool)
         if sleeve_sides:
@@ -3725,7 +3870,11 @@ def hide_and_sink_base_surface(
         sunk = 0
         for i in np.flatnonzero(ring):
             ramp = min(1.0, float(gdist[i]) / deep_thresh)
-            amt = max(float(poke_sink[i]), 0.0055 * ramp)
+            if neck_keep[int(i)]:
+                # Inside neck/collarbone visibility seal: apply ONLY exact cloth-clearance poke_sink (<= 8 mm)
+                amt = min(float(poke_sink[i]), 0.0080)
+            else:
+                amt = max(float(poke_sink[i]), 0.0055 * ramp)
             # Cap sink on thin wrist/forearm cylinder to <= 5.5 mm so vertices NEVER invert through the opposite side!
             if abs(pos[int(i)].z - arm_z) < 0.11 and abs(pos[int(i)].x - cx) > (wrist_x - 0.045):
                 amt = min(amt, 0.0055)
@@ -9394,7 +9543,7 @@ def main():
             glove_stats = apply_gloved_hands(body, obj, armature, names, spec.get("fit_overrides", {}), workdir=workdir)
             strip_stats = strip_generated_skin(obj, body, armature, names, module)
             if not bool(spec.get("fit_overrides", {}).get("hide_base_head", False)):
-                strip_stats["collar_clamp"] = clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module)
+                strip_stats["collar_clamp"] = clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module, body_obj=body)
             strip_stats["cull_back_solidity"] = ensure_outfit_cull_back_solidity(obj, armature, names, module)
             strip_stats["translucent_sleeves"] = apply_translucent_sleeves(
                 obj, armature, names, spec.get("fit_overrides", {}).get("translucent_sleeves"), workdir=workdir
