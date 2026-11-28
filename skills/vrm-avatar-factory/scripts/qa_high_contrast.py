@@ -855,6 +855,100 @@ def run_high_contrast_qa(
             env_python=env_python,
         )
 
+        # =====================================================================
+        # BOARD 3: Face Orientation Audit (BLUE=Front | RED=Back | GREEN=Hole)
+        # =====================================================================
+        s3.reset_pose(armature)
+        def _make_fo_mat(name: str, hidden: bool = False):
+            mat = bpy.data.materials.new(name=name)
+            mat.use_nodes = True
+            mat.use_backface_culling = False
+            nt = mat.node_tree
+            nt.nodes.clear()
+            out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+            if hidden:
+                tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+                nt.links.new(tr.outputs["BSDF"], out_n.inputs["Surface"])
+                try:
+                    mat.blend_method = "CLIP"
+                except Exception:
+                    pass
+                return mat
+            geom = nt.nodes.new("ShaderNodeNewGeometry")
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = "RGBA"
+            mix.inputs["A"].default_value = (0.012, 0.20, 1.0, 1.0)   # Front = Vivid Blue
+            mix.inputs["B"].default_value = (1.0, 0.010, 0.010, 1.0)  # Back  = Vivid Red
+            nt.links.new(geom.outputs["Backfacing"], mix.inputs["Factor"])
+            emis = nt.nodes.new("ShaderNodeEmission")
+            emis.inputs["Strength"].default_value = 1.0
+            nt.links.new(mix.outputs["Result"], emis.inputs["Color"])
+            nt.links.new(emis.outputs["Emission"], out_n.inputs["Surface"])
+            return mat
+
+        mat_fo = _make_fo_mat("QA_HC_FaceOrient_BR", hidden=False)
+        mat_fo_hid = _make_fo_mat("QA_HC_FaceOrient_Hidden", hidden=True)
+        for obj in objects:
+            if obj.type != "MESH":
+                continue
+            orig_mats = mat_backup.get(obj.name, [])
+            me = obj.data
+            for idx in range(len(me.materials)):
+                orig_m = orig_mats[idx] if idx < len(orig_mats) else None
+                me.materials[idx] = mat_fo_hid if s3.is_hidden_material(orig_m, glb_mat_map) else mat_fo
+        if scene.world and scene.world.use_nodes and "Background" in scene.world.node_tree.nodes:
+            bg = scene.world.node_tree.nodes["Background"]
+            bg.inputs[0].default_value = (0.0, 0.95, 0.08, 1.0)  # Neon green hole detector
+            bg.inputs[1].default_value = 1.0
+
+        neck_pb = pb.get("neck")
+        collar_z = ((armature.matrix_world @ neck_pb.head).z - 0.08) if neck_pb is not None else (center.z + height * 0.30)
+        collar_tgt = Vector((center.x, center.y, collar_z))
+        fo_tiles, fo_labels = [], []
+        for fname, lbl, tgt, direction, sc in (
+            ("fo_full_front.png",   "Full Front (Blue=Front, Red=Back)", center, (0, -1, 0), height * 1.14),
+            ("fo_full_back.png",    "Full Back", center, (0, 1, 0), height * 1.14),
+            ("fo_collar_front.png", "Macro Collarbone & Chest Front", collar_tgt, (0, -1, 0.04), height * 0.24),
+            ("fo_collar_3ql.png",   "Macro Collarbone 3/4-L", collar_tgt, (-0.52, -1, 0.08), height * 0.24),
+        ):
+            p = tiles_dir / fname
+            _render_flat_tile(scene, camera, tgt, direction, sc, p)
+            fo_tiles.append(p)
+            fo_labels.append(lbl)
+
+        hidden_hairs = []
+        for obj in objects:
+            if obj.type == "MESH" and s3.is_hair_mesh(obj) and not obj.hide_render:
+                obj.hide_render = True
+                hidden_hairs.append(obj)
+        try:
+            for fname, lbl, tgt, direction, sc in (
+                ("fo_nohair_collar_front.png", "NO-HAIR Collarbone Front (Outfit+Body)", collar_tgt, (0, -1, 0.04), height * 0.24),
+                ("fo_nohair_collar_3ql.png",   "NO-HAIR Collarbone 3/4-L (Outfit+Body)", collar_tgt, (-0.52, -1, 0.12), height * 0.24),
+            ):
+                p = tiles_dir / fname
+                _render_flat_tile(scene, camera, tgt, direction, sc, p)
+                fo_tiles.append(p)
+                fo_labels.append(lbl)
+        finally:
+            for obj in hidden_hairs:
+                obj.hide_render = False
+
+        fo_sheet = outdir / "qa_face_orientation.png"
+        _stitch_with_legend(
+            fo_sheet,
+            fo_tiles,
+            fo_labels,
+            columns=3,
+            title="QA FACE ORIENTATION AUDIT (BLUE = Front | RED = Backface | GREEN = See-Through Hole)",
+            legend_items=[
+                ("BLUE: Front Face (Normal Out)", (20, 120, 255)),
+                ("RED: Back Face (Inverted / Interior)", (255, 24, 24)),
+                ("GREEN: Background / See-Through Hole", (0, 245, 70)),
+            ],
+            env_python=env_python,
+        )
+
         # Build high-level alarms
         if m_stand["arm_skewer_alert"]:
             report["alerts"].append(
@@ -872,6 +966,7 @@ def run_high_contrast_qa(
         report["outputs"] = {
             "semantic_flatcolor": str(sem_sheet),
             "clipping_diff_map": str(diff_sheet),
+            "face_orientation": str(fo_sheet),
         }
         (outdir / "qa_high_contrast_report.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"

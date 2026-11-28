@@ -874,11 +874,12 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
         else:
             force_z = max(float(neck_p.z) + 0.78 * neck_to_head, float(head_p_nk.z) - 0.33 * neck_to_head)
         is_dark_cloth = vcol.max(axis=1) < 0.42
-        neck_cand = (xa < 0.062 * h_scale) & (P[:, 2] > neck_cut_z) & (d_body < 0.022 * h_scale) & (~is_dark_cloth) & (color_ok | (P[:, 2] > force_z))
+        neck_max_x = float(cfg.get("neck_max_x_m", 0.062 * h_scale))
+        neck_cand = (xa < neck_max_x) & (P[:, 2] > neck_cut_z) & (d_body < 0.022 * h_scale) & (~is_dark_cloth) & (color_ok | (P[:, 2] > force_z))
         if cfg.get("clean_collar_rim", False):
-            # Catch ONLY warm-peach pink skin triangles hugging the top rim of a dark high collar (never dark cloth!)
+            # Catch ONLY warm-peach pink skin triangles hugging the top rim of a dark high collar (never white/ivory cloth!)
             rim_cand = (
-                (xa < 0.072 * h_scale)
+                (xa < min(neck_max_x + 0.008, 0.072 * h_scale))
                 & (P[:, 2] > neck_cut_z - 0.010 * h_scale)
                 & (d_body < 0.028 * h_scale)
                 & (~is_dark_cloth)
@@ -953,8 +954,11 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
             skin |= far_debris
             arm_skin_count += int(far_debris.sum())
 
-    # Expand 3 edge hops onto directly touching skin-colored cuff/sock-top fringe (excluding protected bracelets)
+    # Expand 3 edge hops onto directly touching skin-colored cuff/sock-top fringe (excluding protected bracelets & high-neck blouse below neck_cut_z!)
     fringe_ok = color_ok & (d_body < 0.020) & (s_dist < 0.014) & (~protected)
+    if do_neck and "neck_cut_z_m" in cfg:
+        # Never let neck-skin fringe creep downward into high-neck cream/ivory blouse collarbones or chest ruffles!
+        fringe_ok &= ~((xa < 0.12 * h_scale) & (P[:, 2] <= float(cfg["neck_cut_z_m"])))
     for _ in range(3):
         add = [b for a in np.flatnonzero(skin) for b in adj[int(a)] if fringe_ok[b] and not skin[b]]
         if not add:
@@ -1564,11 +1568,11 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                             continue
 
                         if is_front_lock[i]:
-                            # FRONT TENDRIL: gently tuck X inward toward |X|<=0.082 in Z in [1.10, 1.35] away from arm-drop sleeve fold
+                            # FRONT TENDRIL: gentle smooth inward drift (no sharp elbow kink!) toward |X|<=0.088
                             inward_dx = 0.0
-                            if 1.10 <= pz <= (chin_z + 0.006) and ax_i > 0.082:
-                                zt_x = min(1.0, max(0.0, (pz - 1.10) / 0.060)) * min(1.0, max(0.0, (chin_z + 0.006 - pz) / 0.036))
-                                pull_in = min(0.028, (ax_i - 0.082) * 0.78) * zt_x
+                            if 1.14 <= pz <= (chin_z + 0.008) and ax_i > 0.088:
+                                zt_x = min(1.0, max(0.0, (pz - 1.14) / 0.080)) * min(1.0, max(0.0, (chin_z + 0.008 - pz) / 0.045))
+                                pull_in = min(0.014, (ax_i - 0.088) * 0.55) * zt_x
                                 inward_dx = (-pull_in if dx_i > 0.0 else pull_in)
                             front_inward_dx[i] = inward_dx
                             test_x = px_i + inward_dx
@@ -1650,13 +1654,13 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
 
                     if np.any(mask_f):
                         raw_f = disp_f.copy()
-                        for _ in range(12):
+                        for _ in range(20):
                             acc_f = np.zeros_like(disp_f)
                             np.add.at(acc_f, same_e[:, 0], disp_f[same_e[:, 1]])
                             np.add.at(acc_f, same_e[:, 1], disp_f[same_e[:, 0]])
                             avg_f = acc_f / np.maximum(deg_s, 1.0)[:, None]
-                            disp_f = np.where(mask_f[:, None], 0.65 * disp_f + 0.35 * avg_f, 0.45 * disp_f + 0.55 * avg_f)
-                            disp_f[:, 1] = np.where(mask_f, np.minimum(disp_f[:, 1], raw_f[:, 1] * 0.94), disp_f[:, 1])
+                            disp_f = np.where(mask_f[:, None], 0.58 * disp_f + 0.42 * avg_f, 0.40 * disp_f + 0.60 * avg_f)
+                            disp_f[:, 1] = np.where(mask_f, np.minimum(disp_f[:, 1], raw_f[:, 1] * 0.90), disp_f[:, 1])
                         disp_f[~is_front_lock] = 0.0
 
                     if np.any(mask_b):
@@ -1916,30 +1920,83 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
         }
         log("back_hair_drape:", drape_info)
 
+    # Optional clean front-tendril trim & smooth anime-tip taper (removes messy Tripo waist claw webs & horizontal ladder rungs
+    # below front_trim_z_m so the two sleek face-framing strands end gracefully over the white bodice like the reference art!)
+    front_trim_z = drape_cfg.get("front_tendril_trim_z_m") if isinstance(drape_cfg, dict) else None
+    if front_trim_z is not None and isinstance(drape_cfg, dict) and drape_cfg.get("enabled", False):
+        tz_cut = float(front_trim_z)
+        taper_len = float(drape_cfg.get("front_tendril_taper_m", 0.042))
+        # Taper front tendril tips smoothly to sleek pointed locks across [tz_cut, tz_cut + taper_len] before trimming below tz_cut!
+        for side_s_t in (1.0, -1.0):
+            fm_s = is_front_lock & (((P[:, 0] - head_cx) * side_s_t) >= 0.0) & (P[:, 2] >= tz_cut) & (P[:, 2] <= tz_cut + taper_len + 0.02)
+            if np.sum(fm_s) >= 10:
+                ref_band = fm_s & (P[:, 2] >= tz_cut + taper_len * 0.45) & (P[:, 2] <= tz_cut + taper_len + 0.015)
+                cx_tip = float(np.median(P[ref_band, 0])) if np.any(ref_band) else float(np.median(P[fm_s, 0]))
+                cy_tip = float(np.median(P[ref_band, 1])) if np.any(ref_band) else float(np.median(P[fm_s, 1]))
+                for vi_t in np.flatnonzero(fm_s):
+                    pz_t = float(P[vi_t, 2])
+                    if pz_t < tz_cut + taper_len:
+                        u_t = max(0.0, min(1.0, (tz_cut + taper_len - pz_t) / max(taper_len, 1e-4)))
+                        shrink_t = 0.86 * (u_t ** 1.45)
+                        P[vi_t, 0] = P[vi_t, 0] * (1.0 - shrink_t) + cx_tip * shrink_t
+                        P[vi_t, 1] = P[vi_t, 1] * (1.0 - shrink_t) + cy_tip * shrink_t
+
     write_coords_np(obj, P)
     # Cleanly snip any stretched front<->back bridging triangles in the neck/armpit zone (Z in [1.05, 1.39])
-    # so zero stretched horizontal orange webbing ever appears on the side of the neck or under the armpits!
+    # AND trim messy shredded lower front-tendril claw webs below front_tendril_trim_z_m!
     if isinstance(drape_cfg, dict) and drape_cfg.get("enabled", False) and bool(drape_cfg.get("full_body_outfit_clearance", False)):
         bm_br = bmesh.new()
         bm_br.from_mesh(obj.data)
+        bm_br.verts.ensure_lookup_table()
         mw_br = obj.matrix_world
         doomed_br = []
+        trimmed_front_faces = 0
+        tz_cut = float(front_trim_z) if front_trim_z is not None else -99.0
         for f in bm_br.faces:
             wvs = [mw_br @ v.co for v in f.verts]
             cz = sum(w.z for w in wvs) / len(wvs)
-            if 1.05 <= cz <= 1.39:
+            # 1) Trim messy shredded lower front claw webs & horizontal waist rungs below tz_cut
+            if front_trim_z is not None and cz < tz_cut and any(v.index < len(is_front_lock) and is_front_lock[v.index] for v in f.verts):
+                doomed_br.append(f)
+                trimmed_front_faces += 1
+                continue
+            # 2) Snip stretched bridging triangles across neck/armpit or front<->back seams (including spiky front-tendril rim triangles)
+            if 1.00 <= cz <= 1.39:
                 max_el = max((wvs[k] - wvs[(k + 1) % len(wvs)]).length for k in range(len(wvs)))
                 ys = [w.y for w in wvs]
-                if max_el > 0.044 or ((max(ys) - min(ys)) > 0.032 and max_el > 0.034):
+                if max_el > 0.044 or ((max(ys) - min(ys)) > 0.032 and max_el > 0.034) or (1.26 <= cz <= 1.37 and min(ys) < -0.010 and max_el > 0.030):
                     doomed_br.append(f)
         if doomed_br:
             bmesh.ops.delete(bm_br, geom=doomed_br, context="FACES")
+            # Also drop tiny disconnected front-tendril debris islands (< 35 faces) left after trimming!
+            if trimmed_front_faces > 0:
+                seen_f = set()
+                debris_f = []
+                for f0 in bm_br.faces:
+                    if f0 in seen_f:
+                        continue
+                    comp_f, stk = [], [f0]
+                    seen_f.add(f0)
+                    while stk:
+                        cf = stk.pop()
+                        comp_f.append(cf)
+                        for v in cf.verts:
+                            for lf in v.link_faces:
+                                if lf not in seen_f:
+                                    seen_f.add(lf)
+                                    stk.append(lf)
+                    if len(comp_f) < 40:
+                        c_med = sum((mw_br @ v.co for cf in comp_f for v in cf.verts), Vector((0, 0, 0))) / max(1, sum(len(cf.verts) for cf in comp_f))
+                        if c_med.y < -0.020 and c_med.z < 1.32:
+                            debris_f.extend(comp_f)
+                if debris_f:
+                    bmesh.ops.delete(bm_br, geom=debris_f, context="FACES")
             orphans = [v for v in bm_br.verts if not v.link_faces]
             if orphans:
                 bmesh.ops.delete(bm_br, geom=orphans, context="VERTS")
             bm_br.to_mesh(obj.data)
             obj.data.update()
-            log(f"hair_bridge_snip: deleted_faces={len(doomed_br)} orphan_verts={len(orphans)}")
+            log(f"hair_bridge_snip: deleted_faces={len(doomed_br)} trimmed_front={trimmed_front_faces} orphan_verts={len(orphans)}")
         bm_br.free()
         P = world_coords_np(obj)
     n_lo, n_hi = P.min(axis=0), P.max(axis=0)
@@ -6033,7 +6090,8 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
             vg.add(list(range(n_v)), 1.0, "REPLACE")
             changed += n_v
 
-    # 1D. Face-Framing Sideburns -> strictly front-lateral lower cheek locks (never touches bangs, braids, or back bob!)
+    # 1D. Face-Framing Sideburns -> strictly front-lateral lower cheek locks (100% exclusive ownership — NEVER hijacked by BobHair!)
+    sideburn_owned_verts: set[tuple[str, int]] = set()
     if sideburn_chains:
         sb_mod = sideburn_chains[0]["scope_module"]
         root_z = float(sideburn_chains[0]["scope_meta"]["root_z"])
@@ -6041,6 +6099,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         x_max = float(sideburn_chains[0]["scope_meta"]["x_max"])
         y_max = float(sideburn_chains[0]["scope_meta"]["y_max"])
         sb_blend = min(0.90, max_blend + 0.08)
+        sb_counts = {}
         for obj in module_objects.get(sb_mod, []):
             pts_w = world_coords_np(obj)
             for vi, w_arr in enumerate(pts_w):
@@ -6057,15 +6116,18 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 if not matching:
                     continue
                 c = matching[0]
-                ramp = min(1.0, (root_z - w.z) / 0.058) ** 1.35
+                ramp = min(1.0, (root_z - w.z) / 0.055) ** 1.25
                 pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
-                sigma = 0.055
+                sigma = 0.062
                 sw = {b: math.exp(-((w - p).length ** 2) / (2 * sigma * sigma)) for b, p in pts}
                 tot = sum(sw.values())
                 if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, ramp * sb_blend):
                     changed += 1
+                    sideburn_owned_verts.add((obj.name, vi))
+                    sb_counts[c["label"]] = sb_counts.get(c["label"], 0) + 1
+        log(f"sideburn_exclusive_weights: {sb_counts} total={len(sideburn_owned_verts)}")
 
-    # 1E. Rear & Side Bob / Long Curly Hair Curtain -> smooth lower-hair bounce around back & sides (top crown stays 100% locked!)
+    # 1E. Rear & Side Bob / Long Curly Hair Curtain -> smooth lower-hair bounce around back & sides (NEVER hijacks front Sideburns!)
     if bob_hair_chains:
         bob_mod = bob_hair_chains[0]["scope_module"]
         bmeta = bob_hair_chains[0]["scope_meta"]
@@ -6080,11 +6142,15 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         for obj in module_objects.get(bob_mod, []):
             pts_w = world_coords_np(obj)
             for vi, w_arr in enumerate(pts_w):
-                if (obj.name, vi) in ear_owned_verts:
+                if (obj.name, vi) in ear_owned_verts or (obj.name, vi) in sideburn_owned_verts:
                     continue
                 wz = float(w_arr[2])
                 wy = float(w_arr[1])
+                wx = float(w_arr[0])
                 if wz >= root_z:
+                    continue
+                # Never let back-hair BobHair wrap onto front-of-chest tendril vertices!
+                if sideburn_chains and wy < (head.y - 0.018) and abs(wx - head.x) < 0.135:
                     continue
                 t_wrap = min(1.0, max(0.0, (lower_full_wrap_z - wz) / 0.055)) if is_long_hair else 0.0
                 if wy < y_min and t_wrap <= 0.01:
