@@ -1098,8 +1098,312 @@ def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> di
     bm.to_mesh(me)
     bm.free()
     me.update()
-    stats = {"cut_faces": len(doomed), "stray_faces": len(stray)}
+    stats = {
+        "cut_faces": len(doomed),
+        "stray_faces": len(stray),
+    }
     log("inter-leg bridge cleanup:", stats)
+    return stats
+
+
+def seal_skirt_waist_gap(obj, armature, names, module: dict) -> dict:
+    """Seal open waist/navel gaps where a skirt's open top rim stops slightly below an overlying
+    corset/bodice V-notch by extruding the skirt top-boundary loop smoothly upward (+2.8..3.0 cm)
+    and slightly inward (4.5 mm) so it tucks cleanly inside the corset with matching skirt UVs
+    and guaranteed outward-facing (Blue) normals."""
+    raw_cfg = module.get("seal_skirt_waist_gap", False)
+    if not raw_cfg:
+        return {"sealed_edges": 0, "added_faces": 0, "skipped": True}
+    cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
+    if not bool(cfg.get("enabled", True)):
+        return {"sealed_edges": 0, "added_faces": 0, "skipped": True}
+
+    me = obj.data
+    if len(me.polygons) == 0:
+        return {"sealed_edges": 0, "added_faces": 0}
+
+    anat = anatomy_metrics(armature, names)
+    h_scale = anat["h_scale"]
+    cx = anat["cx"]
+    hips_p = landmark(armature, names, "hips")
+    cy_waist = float(hips_p.y)
+
+    z_min = float(cfg.get("z_min_m", float(hips_p.z) + 0.105 * h_scale))
+    z_max = float(cfg.get("z_max_m", float(hips_p.z) + 0.145 * h_scale))
+    max_abs_x = float(cfg.get("max_abs_x_m", 0.045 * h_scale))
+    extrude_open_rim = bool(cfg.get("extrude_open_rim", True))
+    extrude_dz = float(cfg.get("extrude_dz_m", 0.030 * h_scale))
+    inward_frac = float(cfg.get("inward_frac", 0.06))
+    inward_min = float(cfg.get("inward_min_m", 0.0045 * h_scale))
+    inward_max = float(cfg.get("inward_max_m", 0.0080 * h_scale))
+
+    mw = obj.matrix_world
+    mw_inv = mw.inverted()
+    rot3 = mw.to_3x3()
+
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    uv_layer = bm.loops.layers.uv.active
+
+    # 0.2mm positional weld to identify TRUE geometric open boundaries & largest skirt/waist shell
+    def _vk(v):
+        w = mw @ v.co
+        return (int(round(w.x * 5000.0)), int(round(w.y * 5000.0)), int(round(w.z * 5000.0)))
+
+    vks = {v: _vk(v) for v in bm.verts}
+    k2v: dict[tuple[int, int, int], list] = {}
+    for v, k in vks.items():
+        k2v.setdefault(k, []).append(v)
+
+    edge_counts: dict[tuple, int] = {}
+    for f in bm.faces:
+        fvs = list(f.verts)
+        nf_v = len(fvs)
+        for k in range(nf_v):
+            a, b = vks[fvs[k]], vks[fvs[(k + 1) % nf_v]]
+            ek = (a, b) if a <= b else (b, a)
+            edge_counts[ek] = edge_counts.get(ek, 0) + 1
+
+    # Connected components (positionally welded) -> restrict strictly to large skirt-bearing shell(s)
+    vis = set()
+    skirt_shell_verts = set()
+    for v in bm.verts:
+        if v in vis:
+            continue
+        stk = [v]
+        vis.add(v)
+        comp = []
+        z_lo_c = 1e9
+        while stk:
+            u = stk.pop()
+            comp.append(u)
+            wz = (mw @ u.co).z
+            if wz < z_lo_c:
+                z_lo_c = wz
+            for e in u.link_edges:
+                ov = e.other_vert(u)
+                if ov not in vis:
+                    vis.add(ov)
+                    stk.append(ov)
+            for sib in k2v[vks[u]]:
+                if sib not in vis:
+                    vis.add(sib)
+                    stk.append(sib)
+        if len(comp) >= 1200 and z_lo_c < float(hips_p.z) - 0.15 * h_scale:
+            skirt_shell_verts.update(comp)
+
+    # Select TRUE open top-rim edges on the skirt shell inside [z_min, z_max] (faces strictly BELOW edge!)
+    rim_edges = []
+    if extrude_open_rim:
+        for e in bm.edges:
+            v0, v1 = e.verts[0], e.verts[1]
+            if v0 not in skirt_shell_verts or v1 not in skirt_shell_verts:
+                continue
+            a, b = vks[v0], vks[v1]
+            ek = (a, b) if a <= b else (b, a)
+            if edge_counts.get(ek, 0) != 1 or not e.link_faces:
+                continue
+            w0, w1 = mw @ v0.co, mw @ v1.co
+            zm = 0.5 * (w0.z + w1.z)
+            xm = 0.5 * (w0.x + w1.x)
+            if not (z_min <= zm <= z_max and abs(xm - cx) <= max_abs_x):
+                continue
+            f0 = e.link_faces[0]
+            fc_z = (mw @ f0.calc_center_median()).z
+            if fc_z < zm - 0.0005:
+                rim_edges.append((e, f0))
+
+    if not rim_edges:
+        bm.free()
+        added_faces = 0
+    else:
+        # Extrude 2 smooth tiers (mid + top) inward toward waist centerline so extension tucks cleanly inside corset
+        mid_map: dict = {}
+        top_map: dict = {}
+
+        def _get_extruded(v_orig, tier_map, dz_off: float, in_scale: float):
+            nv = tier_map.get(v_orig)
+            if nv is not None:
+                return nv
+            w = mw @ v_orig.co
+            rad = Vector((w.x - cx, w.y - cy_waist, 0.0))
+            r_len = rad.length
+            if r_len > 1e-4:
+                pull = max(inward_min, min(inward_max, r_len * inward_frac)) * in_scale
+                w_new = Vector((w.x - rad.x / r_len * pull, w.y - rad.y / r_len * pull, w.z + dz_off))
+            else:
+                w_new = Vector((w.x, w.y, w.z + dz_off))
+            nv = bm.verts.new(mw_inv @ w_new)
+            tier_map[v_orig] = nv
+            return nv
+
+        added_faces = 0
+        for e, f0 in rim_edges:
+            v0, v1 = e.verts[0], e.verts[1]
+            # Sample exact UVs from linked skirt face loops for v0 and v1 (seamless ivory pleated skirt texture!)
+            uv0 = uv1 = None
+            if uv_layer is not None:
+                for lp in f0.loops:
+                    if lp.vert == v0:
+                        uv0 = lp[uv_layer].uv.copy()
+                    elif lp.vert == v1:
+                        uv1 = lp[uv_layer].uv.copy()
+            m0 = _get_extruded(v0, mid_map, 0.5 * extrude_dz, 0.55)
+            m1 = _get_extruded(v1, mid_map, 0.5 * extrude_dz, 0.55)
+            t0 = _get_extruded(v0, top_map, extrude_dz, 1.0)
+            t1 = _get_extruded(v1, top_map, extrude_dz, 1.0)
+
+            for quad_vs, quad_uvs in (
+                ([v0, v1, m1, m0], [uv0, uv1, uv1, uv0]),
+                ([m0, m1, t1, t0], [uv0, uv1, uv1, uv0]),
+            ):
+                try:
+                    nf = bm.faces.new(quad_vs)
+                except ValueError:
+                    continue
+                nf.material_index = f0.material_index
+                nf.smooth = True
+                nf.normal_update()
+                fc_w = mw @ nf.calc_center_median()
+                fn_w = (rot3 @ nf.normal).normalized()
+                rad_w = Vector((fc_w.x - cx, fc_w.y - cy_waist, 0.0))
+                if rad_w.length > 1e-4 and fn_w.dot(rad_w) < 0.0:
+                    nf.normal_flip()
+                if uv_layer is not None and uv0 is not None and uv1 is not None:
+                    uv_by_v = {quad_vs[0]: quad_uvs[0], quad_vs[1]: quad_uvs[1], quad_vs[2]: quad_uvs[2], quad_vs[3]: quad_uvs[3]}
+                    for lp in nf.loops:
+                        u_c = uv_by_v.get(lp.vert)
+                        if u_c is not None:
+                            lp[uv_layer].uv = u_c.copy()
+                added_faces += 1
+
+        bm.normal_update()
+        bm.to_mesh(me)
+        bm.free()
+        me.update()
+
+    # Pass 2: Front waist/navel raycast gap detector & dynamic corset-tucked UV-matched seal patch
+    # Catches flat-capped skirt plateaus stopping below an overlying corset inverted-V notch (e.g. Z=1.073..1.092)!
+    me.calc_loop_triangles()
+    v_w = [mw @ v.co for v in me.vertices]
+    t_idx = [tuple(t.vertices) for t in me.loop_triangles]
+    obvh = BVHTree.FromPolygons(v_w, t_idx, all_triangles=True) if t_idx else None
+
+    patch_faces = 0
+    gap_hits_found = 0
+    if obvh is not None:
+        scan_z_lo = float(cfg.get("scan_z_min_m", float(hips_p.z) + 0.08 * h_scale))
+        scan_z_hi = float(cfg.get("scan_z_max_m", float(hips_p.z) + 0.19 * h_scale))
+        scan_x_lim = float(cfg.get("scan_x_max_m", 0.060 * h_scale))
+        xs_s = np.linspace(cx - scan_x_lim, cx + scan_x_lim, 31)
+        zs_s = np.linspace(scan_z_lo, scan_z_hi, 29)
+        gap_pts = []
+        for x_q in xs_s:
+            for z_q in zs_s:
+                h_f = obvh.ray_cast(Vector((float(x_q), cy_waist - 1.0, float(z_q))), Vector((0.0, 1.0, 0.0)), 2.0)
+                if h_f[0] is None or h_f[0].y > cy_waist + 0.025 * h_scale:
+                    gap_pts.append((float(x_q), float(z_q)))
+        gap_hits_found = len(gap_pts)
+
+        if gap_pts:
+            gx0 = min(p[0] for p in gap_pts)
+            gx1 = max(p[0] for p in gap_pts)
+            gz0 = min(p[1] for p in gap_pts)
+            gz1 = max(p[1] for p in gap_pts)
+
+            # Sample skirt material & exact UV directly below the front waist gap (white pleated skirt!)
+            sample_uv = Vector((0.5, 0.5))
+            sample_mat = 0
+            h_sk = obvh.ray_cast(Vector((0.5 * (gx0 + gx1), cy_waist - 1.0, gz0 - 0.012 * h_scale)), Vector((0.0, 1.0, 0.0)), 2.0)
+            y_ref_skirt = float(h_sk[0].y) if (h_sk[0] is not None and h_sk[0].y < cy_waist) else (cy_waist - 0.035 * h_scale)
+            if h_sk[0] is not None and h_sk[2] is not None and me.uv_layers.active is not None:
+                lt_s = me.loop_triangles[h_sk[2]]
+                sample_mat = int(lt_s.material_index)
+                uv_d = me.uv_layers.active.data
+                u_avg = sum(uv_d[li].uv.x for li in lt_s.loops) / 3.0
+                v_avg = sum(uv_d[li].uv.y for li in lt_s.loops) / 3.0
+                sample_uv = Vector((u_avg, v_avg))
+
+            # Build a 9x7 dynamic corset-tucked curved seal patch with generous overlap behind corset & skirt
+            pad_x = float(cfg.get("patch_pad_x_m", 0.026 * h_scale))
+            pad_z_dn = float(cfg.get("patch_pad_z_down_m", 0.018 * h_scale))
+            pad_z_up = float(cfg.get("patch_pad_z_up_m", 0.024 * h_scale))
+            inset_m = float(cfg.get("patch_corset_inset_m", 0.0055 * h_scale))
+            pxs = np.linspace(gx0 - pad_x, gx1 + pad_x, 9)
+            pzs = np.linspace(gz0 - pad_z_dn, gz1 + pad_z_up, 7)
+
+            # Determine safe Y(x, z) per grid point: behind existing corset/skirt wall (+inset_m), smoothly bridging gap!
+            grid_y = np.full((len(pzs), len(pxs)), np.nan, dtype=np.float64)
+            for iz, z_q in enumerate(pzs):
+                for ix, x_q in enumerate(pxs):
+                    h_q = obvh.ray_cast(Vector((float(x_q), cy_waist - 1.0, float(z_q))), Vector((0.0, 1.0, 0.0)), 2.0)
+                    if h_q[0] is not None and h_q[0].y < cy_waist + 0.020 * h_scale:
+                        grid_y[iz, ix] = float(h_q[0].y) + inset_m
+            # Fill interior gap cells by linear interpolation along X, then fallback to y_ref_skirt + 2mm
+            for iz in range(len(pzs)):
+                row = grid_y[iz]
+                valid = np.flatnonzero(~np.isnan(row))
+                if len(valid) >= 2:
+                    grid_y[iz] = np.interp(np.arange(len(pxs)), valid, row[valid])
+                elif len(valid) == 1:
+                    grid_y[iz] = row[valid[0]]
+                else:
+                    grid_y[iz] = y_ref_skirt + 0.002 * h_scale
+            # Ensure gap cells sit flush behind the skirt plane (never protruding ahead of y_ref_skirt)
+            grid_y = np.maximum(grid_y, y_ref_skirt + 0.0015 * h_scale)
+
+            bm2 = bmesh.new()
+            bm2.from_mesh(me)
+            uv_l2 = bm2.loops.layers.uv.active
+            g_verts = []
+            for iz, z_q in enumerate(pzs):
+                row_v = []
+                for ix, x_q in enumerate(pxs):
+                    w_pt = Vector((float(x_q), float(grid_y[iz, ix]), float(z_q)))
+                    row_v.append(bm2.verts.new(mw_inv @ w_pt))
+                g_verts.append(row_v)
+
+            for iz in range(len(pzs) - 1):
+                for ix in range(len(pxs) - 1):
+                    v00 = g_verts[iz][ix]
+                    v10 = g_verts[iz][ix + 1]
+                    v11 = g_verts[iz + 1][ix + 1]
+                    v01 = g_verts[iz + 1][ix]
+                    try:
+                        nf = bm2.faces.new([v00, v10, v11, v01])
+                    except ValueError:
+                        continue
+                    nf.material_index = sample_mat
+                    nf.smooth = True
+                    nf.normal_update()
+                    fn_w = (rot3 @ nf.normal).normalized()
+                    # Strictly outward front-facing (-Y) so Face Orientation is 100% BLUE!
+                    if fn_w.y > 0.0:
+                        nf.normal_flip()
+                    if uv_l2 is not None:
+                        for lp in nf.loops:
+                            lp[uv_l2].uv = sample_uv.copy()
+                    patch_faces += 1
+
+            bm2.normal_update()
+            bm2.to_mesh(me)
+            bm2.free()
+            me.update()
+
+    stats = {
+        "sealed_edges": len(rim_edges),
+        "added_faces": added_faces + patch_faces,
+        "rim_faces": added_faces,
+        "waist_gap_hits": gap_hits_found,
+        "patch_faces": patch_faces,
+        "z_band_m": [round(z_min, 4), round(z_max, 4)],
+        "extrude_dz_m": round(extrude_dz, 4),
+        "faces_after": len(me.polygons),
+    }
+    log("seal_skirt_waist_gap:", stats)
     return stats
 
 
@@ -9823,6 +10127,7 @@ def main():
             strip_stats = strip_generated_skin(obj, body, armature, names, module)
             if not bool(spec.get("fit_overrides", {}).get("hide_base_head", False)):
                 strip_stats["collar_clamp"] = clamp_outfit_collar_below_chin(obj, face_obj, armature, names, module, body_obj=body)
+            strip_stats["skirt_waist_seal"] = seal_skirt_waist_gap(obj, armature, names, module)
             strip_stats["cull_back_solidity"] = ensure_outfit_cull_back_solidity(obj, armature, names, module)
             strip_stats["translucent_sleeves"] = apply_translucent_sleeves(
                 obj, armature, names, spec.get("fit_overrides", {}).get("translucent_sleeves"), workdir=workdir
