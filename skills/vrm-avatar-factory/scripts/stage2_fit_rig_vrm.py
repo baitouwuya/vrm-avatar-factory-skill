@@ -5104,7 +5104,8 @@ def make_secondary_chains(armature, names, module_objects, spec):
         edit = armature.data.edit_bones
 
         def chain(label, points, parent_key, scope_module, scope_meta=None):
-            parent = names.get(parent_key)
+            root_parent_bone = names.get(parent_key) or (parent_key if parent_key in edit else None)
+            parent = root_parent_bone
             bones = []
             for index, (start, end) in enumerate(zip(points, points[1:]), 1):
                 bone = edit.new(f"SEC_{label}_{index}")
@@ -5131,6 +5132,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 "terminal": terminal.name,
                 "points": [list(p) for p in points],
                 "parent": parent_key,
+                "parent_bone": root_parent_bone or "",
                 "scope_module": scope_module,
                 "scope_meta": scope_meta or {},
             })
@@ -6056,6 +6058,200 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     )
                     log(f"drawstring {side}: free-hanging tip n={len(free_verts)} z=[{z_lo:.3f},{z_attach:.3f}]")
 
+        # 10. Generic Free-Hanging 3D Skirt/Waist Pendants, Bow Ribbon Tails & Tassels (0.3mm welded true 3D islands!)
+        sp_cfg = physics.get("skirt_pendants", {})
+        if sp_cfg.get("enabled", False) and outfit:
+            obj_out = outfit[0]
+            opts = world_coords_np(obj_out)
+            n_out = len(opts)
+            if n_out > 0:
+                weld_m = float(sp_cfg.get("weld_dist_m", 0.0003))
+                min_verts = int(sp_cfg.get("min_verts", 45))
+                max_verts = int(sp_cfg.get("max_verts", 900))
+                min_dz = float(sp_cfg.get("min_dz_m", 0.068)) * h_scale
+                max_dx = float(sp_cfg.get("max_dx_m", 0.185)) * h_scale
+                min_aspect = float(sp_cfg.get("min_aspect", 1.15))
+                z_min_lim = float(sp_cfg.get("z_min_m", 0.38)) * h_scale
+                z_max_lim = float(sp_cfg.get("z_max_m", 1.12)) * h_scale
+                long_dz = float(sp_cfg.get("long_dz_m", 0.12)) * h_scale
+                bones_short = int(sp_cfg.get("bones_short", 2))
+                bones_long = int(sp_cfg.get("bones_long", 3))
+                max_chains = int(sp_cfg.get("max_chains", 8))
+                sp_blend = float(sp_cfg.get("weight_blend", 1.0))
+                exclude_straps = bool(sp_cfg.get("exclude_bottom_anchored_straps", True))
+                clasp_margin = float(sp_cfg.get("clasp_margin_m", 0.015)) * h_scale
+
+                # Positionally weld UV-split edges via exact 0.3mm spatial grid (strictly preserves main skirt shell!)
+                me_out = obj_out.data
+                E_out = np.empty(len(me_out.edges) * 2, dtype=np.int64)
+                me_out.edges.foreach_get("vertices", E_out)
+                E_out = E_out.reshape(-1, 2)
+                inv_grid = 1.0 / max(weld_m, 1e-5)
+                wmap_p: dict[tuple[int, int, int], list[int]] = {}
+                for vi in range(n_out):
+                    wk = (
+                        int(round(float(opts[vi, 0]) * inv_grid)),
+                        int(round(float(opts[vi, 1]) * inv_grid)),
+                        int(round(float(opts[vi, 2]) * inv_grid)),
+                    )
+                    wmap_p.setdefault(wk, []).append(vi)
+                adj_p = [[] for _ in range(n_out)]
+                for a, b in E_out:
+                    adj_p[int(a)].append(int(b))
+                    adj_p[int(b)].append(int(a))
+                for grp in wmap_p.values():
+                    if len(grp) > 1:
+                        g0 = grp[0]
+                        for g1 in grp[1:]:
+                            adj_p[g0].append(g1)
+                            adj_p[g1].append(g0)
+
+                visited_p = np.zeros(n_out, dtype=bool)
+                raw_islands = []
+                for vi in range(n_out):
+                    if visited_p[vi]:
+                        continue
+                    comp = []
+                    stack = [vi]
+                    visited_p[vi] = True
+                    while stack:
+                        cur = stack.pop()
+                        comp.append(cur)
+                        for nb in adj_p[cur]:
+                            if not visited_p[nb]:
+                                visited_p[nb] = True
+                                stack.append(nb)
+                    if min_verts <= len(comp) <= max_verts:
+                        cp = opts[comp]
+                        x0, x1 = float(cp[:, 0].min()), float(cp[:, 0].max())
+                        y0, y1 = float(cp[:, 1].min()), float(cp[:, 1].max())
+                        z0, z1 = float(cp[:, 2].min()), float(cp[:, 2].max())
+                        raw_islands.append({
+                            "verts": comp,
+                            "n": len(comp),
+                            "x0": x0, "x1": x1, "dx": x1 - x0,
+                            "y0": y0, "y1": y1, "dy": y1 - y0,
+                            "z0": z0, "z1": z1, "dz": z1 - z0,
+                        })
+
+                # Separate rigid clasp/buckle islands (e.g. hip flower clasps) from dangling pendant candidates
+                clasp_boxes = []
+                cand_islands = []
+                for isl in raw_islands:
+                    if isl["z0"] < z_min_lim or isl["z1"] > z_max_lim:
+                        continue
+                    aspect = isl["dz"] / max(isl["dx"], isl["dy"], 1e-4)
+                    if isl["dz"] >= min_dz and isl["dx"] <= max_dx and aspect >= min_aspect:
+                        isl["aspect"] = aspect
+                        cand_islands.append(isl)
+                    elif isl["dx"] <= 0.14 * h_scale and isl["dz"] >= 0.025 * h_scale:
+                        clasp_boxes.append(isl)
+
+                # Filter out two-ended taut waist-to-hip chains/straps whose bottom tip terminates inside a rigid clasp!
+                kept_islands = []
+                for isl in cand_islands:
+                    cp = opts[isl["verts"]]
+                    bot_m = cp[:, 2] <= isl["z0"] + max(0.012, 0.15 * isl["dz"])
+                    p_bot = cp[bot_m].mean(axis=0) if bot_m.any() else cp.mean(axis=0)
+                    if exclude_straps and clasp_boxes:
+                        anchored_bot = False
+                        for cb in clasp_boxes:
+                            if (
+                                (cb["x0"] - clasp_margin) <= p_bot[0] <= (cb["x1"] + clasp_margin)
+                                and (cb["y0"] - clasp_margin) <= p_bot[1] <= (cb["y1"] + clasp_margin)
+                                and (cb["z0"] - clasp_margin) <= p_bot[2] <= (cb["z1"] + clasp_margin)
+                            ):
+                                anchored_bot = True
+                                break
+                        if anchored_bot:
+                            log(f"skirt_pendants skip two-ended strap: verts={isl['n']} dZ={isl['dz']:.3f}m Z=[{isl['z0']:.3f},{isl['z1']:.3f}]")
+                            continue
+                    isl["score"] = isl["dz"] * math.sqrt(float(isl["n"]))
+                    kept_islands.append(isl)
+
+                kept_islands.sort(key=lambda d: (-d["score"], -d["n"], d["x0"]))
+                kept_islands = kept_islands[:max_chains]
+
+                # Gather existing SEC_Skirt_* bone world segments so skirt-zone pendants parent directly to their local moving pleat!
+                skirt_bone_segs = []
+                for sc in all_chains:
+                    if not sc["label"].startswith("Skirt_"):
+                        continue
+                    for bname in sc["bones"]:
+                        eb = edit.get(bname)
+                        if eb is not None:
+                            h_w = armature.matrix_world @ eb.head
+                            t_w = armature.matrix_world @ eb.tail
+                            skirt_bone_segs.append((bname, h_w, t_w))
+
+                def _pt_seg_dist(pt: Vector, a: Vector, b: Vector) -> float:
+                    ab = b - a
+                    ab2 = ab.length_squared
+                    if ab2 < 1e-10:
+                        return (pt - a).length
+                    t_s = max(0.0, min(1.0, (pt - a).dot(ab) / ab2))
+                    return (pt - (a + ab * t_s)).length
+
+                spine_p = landmark(armature, names, "spine") if "spine" in names else None
+                all_pendant_vert_set = sorted({int(vi) for isl in kept_islands for vi in isl["verts"]})
+
+                for p_idx, isl in enumerate(kept_islands):
+                    cp = opts[isl["verts"]]
+                    z_hi, z_lo, dz_i = isl["z1"], isl["z0"], isl["dz"]
+                    top_m = cp[:, 2] >= z_hi - max(0.010, 0.15 * dz_i)
+                    bot_m = cp[:, 2] <= z_lo + max(0.010, 0.15 * dz_i)
+                    p_top = Vector(cp[top_m].mean(axis=0).tolist()) if top_m.any() else Vector(cp.mean(axis=0).tolist())
+                    p_bot = Vector(cp[bot_m].mean(axis=0).tolist()) if bot_m.any() else Vector(cp.mean(axis=0).tolist())
+
+                    n_bones = bones_long if dz_i >= long_dz else bones_short
+                    zs_p = np.linspace(float(p_top.z), float(p_bot.z), n_bones + 1)
+                    pts_p = []
+                    for k_p, z_s in enumerate(zs_p):
+                        if k_p == 0:
+                            pts_p.append((float(p_top.x), float(p_top.y), float(p_top.z)))
+                        elif k_p == len(zs_p) - 1:
+                            pts_p.append((float(p_bot.x), float(p_bot.y), float(p_bot.z)))
+                        else:
+                            band = cp[np.abs(cp[:, 2] - z_s) < max(0.014, 0.25 * dz_i / n_bones)]
+                            if len(band) >= 3:
+                                pts_p.append((float(np.median(band[:, 0])), float(np.median(band[:, 1])), float(z_s)))
+                            else:
+                                frac = k_p / float(n_bones)
+                                lerp_p = p_top.lerp(p_bot, frac)
+                                pts_p.append((float(lerp_p.x), float(lerp_p.y), float(lerp_p.z)))
+
+                    # Natural parent bone: nearest SEC_Skirt_* pleat bone in skirt zone, else spine/hips on corset/waist
+                    if float(p_top.z) < float(hips.z) + 0.04 * h_scale and skirt_bone_segs:
+                        parent_ref = min(skirt_bone_segs, key=lambda s: _pt_seg_dist(p_top, s[1], s[2]))[0]
+                    elif spine_p is not None and float(p_top.z) >= float(spine_p.z) - 0.015 * h_scale:
+                        parent_ref = "spine"
+                    else:
+                        parent_ref = "hips"
+
+                    t_pos_keys = sorted({
+                        (int(round(float(opts[int(vi), 0]) * 4000.0)), int(round(float(opts[int(vi), 1]) * 4000.0)), int(round(float(opts[int(vi), 2]) * 4000.0)))
+                        for vi in isl["verts"]
+                    })
+                    chain(
+                        f"Pendant_{p_idx}",
+                        pts_p,
+                        parent_ref,
+                        "outfit_body",
+                        {
+                            "target_verts": [int(vi) for vi in isl["verts"]],
+                            "target_pos_keys": t_pos_keys,
+                            "all_pendant_verts": all_pendant_vert_set,
+                            "z_top": float(z_hi),
+                            "z_bot": float(z_lo),
+                            "dz": float(dz_i),
+                            "max_blend": sp_blend,
+                        },
+                    )
+                    log(
+                        f"skirt_pendant Pendant_{p_idx}: verts={isl['n']} bones={n_bones} dZ={dz_i:.3f}m "
+                        f"parent={parent_ref} Z=[{z_lo:.3f},{z_hi:.3f}] X=[{isl['x0']:+.3f},{isl['x1']:+.3f}]"
+                    )
+
     finally:
         bpy.ops.object.mode_set(mode="OBJECT")
     return all_chains
@@ -6102,6 +6298,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
     hoodie_hem_chains = [c for c in chains if c["label"].startswith("HoodieHem_")]
     sleeve_drape_chains = [c for c in chains if c["label"].startswith("SleeveUpper_") or c["label"].startswith("SleeveForearm_")]
     drawstring_chains = [c for c in chains if c["label"].startswith("Drawstring_")]
+    pendant_chains = [c for c in chains if c["label"].startswith("Pendant_")]
 
     ear_owned_verts: set[tuple[str, int]] = set()
 
@@ -6704,6 +6901,78 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, blend_f):
                     changed += 1
 
+    # 10. Skirt & Waist 3D Pendants -> exclusive smooth weights strictly on disconnected 3D pendant islands!
+    #     Re-resolves vertex indices from 0.25mm world-space pos keys so any prior mesh cleanup (e.g. skirt leg-cavity deletion)
+    #     NEVER causes stale vertex indices. Top 15% anchors 100% to parent_bone; 15%..35% ramps into 100% SEC_Pendant_*!
+    if pendant_chains and "outfit_body" in module_objects:
+        obj = module_objects["outfit_body"][0]
+        pts_w = world_coords_np(obj)
+        pos_to_vis: dict[tuple[int, int, int], list[int]] = {}
+        for vi_cur in range(len(pts_w)):
+            pk = (
+                int(round(float(pts_w[vi_cur, 0]) * 4000.0)),
+                int(round(float(pts_w[vi_cur, 1]) * 4000.0)),
+                int(round(float(pts_w[vi_cur, 2]) * 4000.0)),
+            )
+            pos_to_vis.setdefault(pk, []).append(vi_cur)
+        resolved_all_pendants: set[int] = set()
+        for c in pendant_chains:
+            pm = c["scope_meta"]
+            pkeys = pm.get("target_pos_keys")
+            if pkeys:
+                t_verts = sorted({vi_m for pk in pkeys for vi_m in pos_to_vis.get(pk, ())})
+                pm["target_verts"] = t_verts
+            else:
+                t_verts = [int(vi) for vi in (pm.get("target_verts") or []) if 0 <= int(vi) < len(pts_w)]
+                pm["target_verts"] = t_verts
+            resolved_all_pendants.update(t_verts)
+        resolved_all_list = sorted(resolved_all_pendants)
+        for c in pendant_chains:
+            c["scope_meta"]["all_pendant_verts"] = resolved_all_list
+        for c in pendant_chains:
+            pm = c["scope_meta"]
+            t_verts = pm.get("target_verts") or []
+            z_top = float(pm["z_top"])
+            z_bot = float(pm["z_bot"])
+            dz_p = max(z_top - z_bot, 0.025)
+            p_blend = float(pm.get("max_blend", 1.0))
+            p_parent_bone = str(c.get("parent_bone") or names.get(str(c.get("parent") or ""), "") or names.get("hips", ""))
+            pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
+            sigma = max(0.024, 0.55 * dz_p / max(len(pts), 1))
+            for vi in t_verts:
+                v_obj = obj.data.vertices[int(vi)]
+                w_arr = pts_w[int(vi)]
+                wz = float(w_arr[2])
+                t_hang = max(0.0, min(1.0, (z_top - wz) / dz_p))
+                if t_hang <= 0.15:
+                    s_ramp = 0.0
+                elif t_hang >= 0.35:
+                    s_ramp = 1.0
+                else:
+                    u = (t_hang - 0.15) / 0.20
+                    s_ramp = u * u * (3.0 - 2.0 * u)
+                blend_f = s_ramp * p_blend
+                w_vec = Vector(w_arr)
+                sw = {b: math.exp(-((w_vec - p).length ** 2) / (2.0 * sigma * sigma)) for b, p in pts}
+                tot = sum(sw.values())
+                if tot > 1e-8 and blend_f > 1e-4:
+                    combined = {b: (val / tot) * blend_f for b, val in sw.items()}
+                    if p_parent_bone and (1.0 - blend_f) > 1e-4:
+                        combined[p_parent_bone] = combined.get(p_parent_bone, 0.0) + (1.0 - blend_f)
+                elif p_parent_bone:
+                    combined = {p_parent_bone: 1.0}
+                else:
+                    continue
+                combined = soft_top4_dict(combined)
+                for g in list(v_obj.groups):
+                    g_ref = obj.vertex_groups[g.group]
+                    if g_ref.name not in combined:
+                        g_ref.remove([int(vi)])
+                for k_b, v_w in combined.items():
+                    vg = obj.vertex_groups.get(k_b) or obj.vertex_groups.new(name=k_b)
+                    vg.add([int(vi)], float(v_w), "REPLACE")
+                changed += 1
+
     return changed
 
 
@@ -6981,6 +7250,9 @@ def _build_chain_backing_bvh(chain_item: dict, module_objects: dict, base_meshes
         or label.startswith(("Bangs", "Sideburn", "BobHair", "Braid", "Ear", "Hairclip"))
     )
     explicit_targets = set(int(i) for i in (chain_item.get("scope_meta", {}).get("target_verts") or []))
+    all_pendant_targets = set(int(i) for i in (chain_item.get("scope_meta", {}).get("all_pendant_verts") or []))
+    if all_pendant_targets:
+        explicit_targets.update(all_pendant_targets)
 
     # Candidate backing objects: always include visible Face + Body + outfit modules (excluding hair module for hair chains)
     backing_objs = []
@@ -7098,6 +7370,8 @@ def build_surface_adaptive_colliders(
         r_base = float(cfg.get("adaptive_collider_radius_m", 0.028 * anatomy_scale))
     elif label.startswith(("BobHair", "Braid")):
         r_base = float(cfg.get("adaptive_collider_radius_m", 0.038 * anatomy_scale))
+    elif label.startswith("Pendant"):
+        r_base = float(cfg.get("adaptive_collider_radius_m", 0.026 * anatomy_scale))
     else:
         r_base = float(cfg.get("adaptive_collider_radius_m", 0.036 * anatomy_scale))
     max_search = 0.14 * (anatomy_scale / 1.54)
@@ -7115,6 +7389,11 @@ def build_surface_adaptive_colliders(
         return Vector((ref.x, ref.y, pt.z))
 
     def _attach_bone_for(pt: Vector) -> str:
+        if label.startswith("Pendant"):
+            p_bn = str(chain_item.get("parent_bone") or "")
+            if p_bn and p_bn in armature.data.bones:
+                return p_bn
+            return names.get("hips", names.get("chest", ""))
         if is_head_chain and "head" in names:
             if hips_p is not None and pt.z < (hips_p.z + 0.06 * (anatomy_scale / 1.54)):
                 return names.get("hips", names.get("chest", names["head"]))
@@ -10212,6 +10491,18 @@ def main():
             physics_cfg.setdefault("hit_radius", 0.006)
             wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))
             groups = [] if wants_adaptive else [collider_groups[g] for g in ("DrawstringChest",) if g in collider_groups]
+        elif label.startswith("Pendant"):
+            physics_cfg = dict(physics.get("skirt_pendants", {}))
+            physics_cfg.setdefault("stiffness", 0.34)
+            physics_cfg.setdefault("stiffness_tip", 0.18)
+            physics_cfg.setdefault("drag", 0.28)
+            physics_cfg.setdefault("gravity_power", 0.42)
+            physics_cfg.setdefault("hit_radius", 0.010)
+            physics_cfg.setdefault("surface_clearance_m", 0.006)
+            physics_cfg.setdefault("min_rest_clearance_m", 0.006)
+            physics_cfg.setdefault("adaptive_collider_radius_m", 0.026 * anatomy_scale)
+            wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))
+            groups = []
         else:
             physics_cfg = dict(physics.get("tail", {}))
             wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))

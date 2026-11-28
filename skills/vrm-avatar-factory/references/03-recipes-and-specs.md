@@ -207,6 +207,24 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
       "drag": 0.34,
       "gravity_power": 0.50,
       "hit_radius": 0.018
+    },
+    "skirt_pendants": {
+      "enabled": true,
+      "module": "outfit_body",
+      "weld_dist_m": 0.0003,
+      "min_verts": 45,
+      "max_verts": 900,
+      "min_dz_m": 0.068,
+      "z_min_m": 0.38,
+      "z_max_m": 1.12,
+      "exclude_bottom_anchored_straps": true,
+      "bones_long": 3,
+      "bones_short": 2,
+      "stiffness": 0.34,
+      "stiffness_tip": 0.18,
+      "drag": 0.28,
+      "gravity_power": 0.42,
+      "hit_radius": 0.010
     }
   }
 }

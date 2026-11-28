@@ -55,6 +55,7 @@ PALETTE_SEMANTIC = {
     "outfit_arms":    (0.12, 0.47, 1.00),  # Electric Blue (#1E78FF) - sleeves/arms
     "outfit_torso":   (0.48, 0.17, 1.00),  # Deep Violet (#7B2CFF) - bodice/corset
     "outfit_skirt":   (1.00, 0.43, 0.00),  # Vivid Orange (#FF6E00) - skirt/lower/boots
+    "outfit_pendant": (0.20, 1.00, 0.25),  # Neon Lime (#33FF40) - independent physics pendants/tassels
     "outfit_head":    (0.95, 0.95, 0.95),  # Pure White (#F2F2F2) - head accessories
 }
 
@@ -87,6 +88,8 @@ def _classify_bone_region(bone_name: str) -> str:
         "arm_l", "arm_r", "sleeve",
     )):
         return "outfit_arms"
+    if any(k in n for k in ("pendant", "tassel", "lanyard", "charm", "backbow", "frontbow")):
+        return "outfit_pendant"
     if any(k in n for k in (
         "skirt", "upperleg", "upper_leg", "lowerleg", "lower_leg",
         "thigh", "shin", "calf", "foot", "toe", "leg", "hips", "pelvis", "butt",
@@ -788,6 +791,7 @@ def run_high_contrast_qa(
                 ("Arms/Sleeves", (30, 120, 255)),
                 ("Torso/Bodice", (123, 44, 255)),
                 ("Skirt/Lower", (255, 110, 0)),
+                ("Pendants/Tassels", (51, 255, 64)),
             ],
             env_python=env_python,
         )
