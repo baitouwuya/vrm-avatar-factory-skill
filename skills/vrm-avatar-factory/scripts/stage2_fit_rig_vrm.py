@@ -313,14 +313,14 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     hand_scale = float(cfg.get("hand_scale", 1.04)) if body_enabled else 1.0
     body_xy_scale = float(cfg.get("body_xy_scale", 1.00)) if body_enabled else 1.0
 
-    # Chibi Face Sculpt params (2D-matched petite mochi chibi face: giant round eyes, compact cute chin, soft jaw taper!)
+    # Chibi Face Sculpt params (2D-matched petite face: narrow delicate cheeks, big round close-set eyes, soft oval chin!)
     eye_enlarge = float(fs_raw.get("eye_enlarge", 1.24)) if face_sculpt_enabled else 1.0
-    eye_drop_m = float(fs_raw.get("eye_drop_m", -0.008)) if face_sculpt_enabled else 0.0
-    lower_face_scale = float(fs_raw.get("lower_face_scale", 0.66)) if face_sculpt_enabled else 1.0
-    cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.04)) if face_sculpt_enabled else 1.0
-    face_width_scale = float(fs_raw.get("face_width_scale", 0.87)) if face_sculpt_enabled else 1.0
-    jaw_taper = float(fs_raw.get("jaw_taper", 0.88)) if face_sculpt_enabled else 1.0
-    chin_round_lift = float(fs_raw.get("chin_round_lift", 0.011)) if face_sculpt_enabled else 0.0
+    eye_drop_m = float(fs_raw.get("eye_drop_m", -0.006)) if face_sculpt_enabled else 0.0
+    lower_face_scale = float(fs_raw.get("lower_face_scale", 0.72)) if face_sculpt_enabled else 1.0
+    cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.00)) if face_sculpt_enabled else 1.0
+    face_width_scale = float(fs_raw.get("face_width_scale", 0.78)) if face_sculpt_enabled else 1.0
+    jaw_taper = float(fs_raw.get("jaw_taper", 0.80)) if face_sculpt_enabled else 1.0
+    chin_round_lift = float(fs_raw.get("chin_round_lift", 0.003)) if face_sculpt_enabled else 0.0
     resting_expr_spec = fs_raw.get("resting_expression", "cute_smile") if face_sculpt_enabled else None
 
     if (
@@ -470,14 +470,22 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
         cur_eye_h_ratio = eye_h_s / head_h_s
         if ("target_eye_h_over_head" in fs_raw) and ("eye_enlarge" not in fs_raw):
             tgt_eh = float(fs_raw["target_eye_h_over_head"])
-            eye_enlarge = float(np.clip(tgt_eh / max(cur_eye_h_ratio, 0.08), 0.96, 1.32))
+            eye_enlarge = float(np.clip(tgt_eh / max(cur_eye_h_ratio, 0.08), 0.96, 1.30))
         cur_chin_gap_ratio = eye_to_chin_s / max(eye_h_s * eye_enlarge, 0.03)
         if ("target_chin_gap_over_eye_h" in fs_raw) and ("lower_face_scale" not in fs_raw):
             tgt_cg = float(fs_raw["target_chin_gap_over_eye_h"])
-            lower_face_scale = float(np.clip(tgt_cg / max(cur_chin_gap_ratio, 0.30), 0.58, 1.00))
+            lower_face_scale = float(np.clip(tgt_cg / max(cur_chin_gap_ratio, 0.30), 0.66, 1.00))
+        # Solve face width scale directly from 2D face_w / head_h vs VRoid cheek_w / head_h (prevents wide pancake face!)
+        cur_face_w_ratio = (2.0 * cheek_hw_s) / head_h_s
+        if ("target_face_w_over_head_h" in fs_raw) and ("face_width_scale" not in fs_raw):
+            tgt_fw = float(fs_raw["target_face_w_over_head_h"])
+            # Account for lower_face shortening so post-warp face aspect stays petite & balanced
+            post_h_factor = 1.0 - (1.0 - lower_face_scale) * (eye_to_chin_s / head_h_s)
+            face_width_scale = float(np.clip((tgt_fw * post_h_factor * 1.16) / max(cur_face_w_ratio, 0.25), 0.72, 1.00))
         log(
-            f"chibi_face_sculpt solved: eye_enlarge={eye_enlarge:.3f} lower_face_scale={lower_face_scale:.3f} "
-            f"(cur_eye_h_ratio={cur_eye_h_ratio:.3f}, cur_chin_gap_ratio={cur_chin_gap_ratio:.3f}, resting={resting_baked})"
+            f"chibi_face_sculpt solved: face_width_scale={face_width_scale:.3f} eye_enlarge={eye_enlarge:.3f} "
+            f"lower_face_scale={lower_face_scale:.3f} jaw_taper={jaw_taper:.3f} "
+            f"(cur_fw_ratio={cur_face_w_ratio:.3f}, cur_eye_h={cur_eye_h_ratio:.3f}, resting={resting_baked})"
         )
 
     before_head_h = max(crown_z - (neck_z + 0.15 * n2h), 0.10)
@@ -536,7 +544,7 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
         x_out = x_body * (1.0 - wh) + x_head * wh
         y_out = y_body * (1.0 - wh) + y_head * wh
 
-        # 5. 2D-Matched Chibi Face Sculpting (圆润小巧包子脸 + 放大圆眼 + 紧凑下庭 + 高额头) — 100% C1 smooth & BlendShape-safe!
+        # 5. 2D-Matched Chibi Face Sculpting (小巧窄脸 + 大圆眼 + 紧凑精致圆下巴) — 100% C1 smooth & BlendShape-safe!
         if face_sculpt_enabled:
             # Face-full mask = 1.0 across 100% of chin/jaw/face (fades smoothly ONLY below chin on the neck!)
             face_z0 = min(z_neck_new - 0.025, chin_z_s - 0.040)
@@ -544,40 +552,43 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
             tf_mask = np.clip((z_new - face_z0) / max(face_z1 - face_z0, 0.020), 0.0, 1.0)
             w_face = tf_mask * tf_mask * (3.0 - 2.0 * tf_mask)
 
-            front_w = np.clip(((head_y + 0.03 * head_scale) - y_out) / max(0.09 * head_scale, 0.04), 0.0, 1.0)
+            # Broad head-front/mid mask so cheeks, temples & ears narrow together cleanly with ZERO step!
+            front_w = np.clip(((head_y + 0.06 * head_scale) - y_out) / max(0.11 * head_scale, 0.05), 0.0, 1.0)
             front_w = front_w * front_w * (3.0 - 2.0 * front_w)
 
-            # 5a. Smooth Gaussian radial enlargement around Left & Right eye centers (big sparkling round chibi eyes!)
+            # 5a. Narrow the face mask & bring eyes closer together FIRST (petite small face inside fluffy hair!)
+            if abs(face_width_scale - 1.0) > 1e-4:
+                low_w = np.clip(((eye_top_s + 0.14 * head_scale) - z_new) / max(0.12 * head_scale, 0.05), 0.0, 1.0)
+                low_w = low_w * low_w * (3.0 - 2.0 * low_w) * w_face * front_w
+                x_out = cx + (x_out - cx) * (1.0 + (face_width_scale - 1.0) * low_w)
+            if abs(jaw_taper - 1.0) > 1e-4:
+                u_jaw = np.clip((eye_bot_s - z_new) / max(eye_to_chin_s, 0.04), 0.0, 1.0)
+                jaw_w = (u_jaw ** 1.20) * w_face * front_w
+                x_out = cx + (x_out - cx) * (1.0 + (jaw_taper - 1.0) * jaw_w)
+
+            # 5b. Isotropic round eye enlargement around the NEW closer eye centers (compensates face_width_scale so iris stays 100% round!)
             if abs(eye_enlarge - 1.0) > 1e-4 or abs(eye_drop_m) > 1e-5:
-                r_ex = eye_h_s * 0.92
-                r_ez = eye_h_s * 0.82
+                eye_cx_post = eye_cx_abs_s * face_width_scale
+                eye_x_boost = max(eye_enlarge / max(face_width_scale ** 0.55, 0.78), eye_enlarge)
+                r_ex = eye_h_s * 0.88
+                r_ez = eye_h_s * 0.84
                 r_ey = max(0.075 * head_scale, 0.05)
                 for sx_e in (-1.0, 1.0):
-                    ex_c = cx + sx_e * eye_cx_abs_s
+                    ex_c = cx + sx_e * eye_cx_post
                     dx_e = x_out - ex_c
                     dz_e = z_new - eye_cz_s
                     dy_e = y_out - eye_cy_s
                     r2 = (dx_e / r_ex) ** 2 + (dz_e / r_ez) ** 2 + (dy_e / r_ey) ** 2
                     g_e = np.exp(-0.65 * r2) * w_face * front_w
-                    x_out = x_out + dx_e * (eye_enlarge - 1.0) * 1.02 * g_e
-                    z_new = z_new + dz_e * (eye_enlarge - 1.0) * 0.96 * g_e + (eye_drop_m * head_scale) * g_e
+                    x_out = x_out + dx_e * (eye_x_boost - 1.0) * g_e
+                    z_new = z_new + dz_e * (eye_enlarge - 1.0) * 0.94 * g_e + (eye_drop_m * head_scale) * g_e
 
-            # 5b. Petite face width & smooth rounded inward jawline taper (kills wide flat trapezoid/potato face!)
-            if abs(face_width_scale - 1.0) > 1e-4:
-                low_w = np.clip(((eye_top_s + 0.05 * head_scale) - z_new) / max(0.08 * head_scale, 0.04), 0.0, 1.0)
-                low_w = low_w * low_w * (3.0 - 2.0 * low_w) * w_face * front_w
-                x_out = cx + (x_out - cx) * (1.0 + (face_width_scale - 1.0) * low_w)
-            if abs(jaw_taper - 1.0) > 1e-4:
-                u_jaw = np.clip((eye_bot_s - z_new) / max(eye_to_chin_s, 0.04), 0.0, 1.0)
-                jaw_w = (u_jaw ** 1.35) * w_face * front_w
-                x_out = cx + (x_out - cx) * (1.0 + (jaw_taper - 1.0) * jaw_w)
-
-            # 5c. Compact lower face vertically (lifts mouth & chin UP snug under eyes — ZERO long chin desert!)
+            # 5c. Compact lower face vertically (moderate floor >= 0.66 so chin stays cute oval, NEVER flat pancake!)
             if abs(lower_face_scale - 1.0) > 1e-4:
                 below_e = np.clip(eye_bot_s - z_new, 0.0, eye_to_chin_s * 1.15)
                 z_new = z_new + (1.0 - lower_face_scale) * below_e * w_face
 
-            # 5d. Subtle vertical forehead lift above eyes (higher anime forehead, no skull ballooning through bangs!)
+            # 5d. Subtle vertical forehead lift above eyes
             if abs(cranium_dome_scale - 1.0) > 1e-4:
                 dome_z0 = eye_top_s + 0.08 * eye_to_crown_s
                 above_dome = np.maximum(0.0, z_new - dome_z0)
@@ -585,11 +596,11 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
                 wd = td * td * (3.0 - 2.0 * td)
                 z_new = z_new + (cranium_dome_scale - 1.0) * above_dome * (0.65 + 0.35 * wd)
 
-            # 5e. Soft baby-round chin-tip arc rounding (blunts sharp V-point cleanly into cute mochi curve!)
+            # 5e. Very subtle chin-tip smoothing (keeps delicate rounded-V anime chin, zero flat bar!)
             if chin_round_lift > 1e-5:
                 chin_post = chin_z_s + (1.0 - lower_face_scale) * eye_to_chin_s
-                u_tz = np.clip(1.0 - (z_new - chin_post) / max(0.32 * eye_to_chin_s * lower_face_scale, 0.02), 0.0, 1.0)
-                u_tx = np.clip(1.0 - np.abs(x_out - cx) / max(0.45 * cheek_hw_s * face_width_scale, 0.03), 0.0, 1.0)
+                u_tz = np.clip(1.0 - (z_new - chin_post) / max(0.26 * eye_to_chin_s * lower_face_scale, 0.018), 0.0, 1.0)
+                u_tx = np.clip(1.0 - np.abs(x_out - cx) / max(0.32 * cheek_hw_s * face_width_scale, 0.022), 0.0, 1.0)
                 in_chin = (z_new >= chin_post - 0.015) & (z_new <= eye_bot_s)
                 blunt_w = (u_tz * u_tz * (3.0 - 2.0 * u_tz)) * (u_tx * u_tx * (3.0 - 2.0 * u_tx)) * np.where(in_chin, 1.0, 0.0) * w_face * front_w
                 z_new = z_new + (chin_round_lift * head_scale) * blunt_w

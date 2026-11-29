@@ -24,10 +24,10 @@
   "chibi_face_sculpt": {
     "enabled": false,
     "target_eye_h_over_head": 0.21,
-    "target_chin_gap_over_eye_h": 0.72,
-    "face_width_scale": 0.90,
-    "jaw_taper": 0.88,
-    "chin_round_lift": 0.010,
+    "target_chin_gap_over_eye_h": 0.78,
+    "target_face_w_over_head_h": 0.44,
+    "jaw_taper": 0.80,
+    "chin_round_lift": 0.003,
     "resting_expression": "cute_smile"
   },
   "custom_face_textures": {

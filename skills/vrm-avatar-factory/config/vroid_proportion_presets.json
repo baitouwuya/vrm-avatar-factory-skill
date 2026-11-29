@@ -25,7 +25,7 @@
         "domain": "body",
         "changes": [
           { "id": "body/WholeBody/003", "value": 1.0 },
-          { "id": "body/WholeBody/004", "value": 0.24 },
+          { "id": "body/WholeBody/004", "value": -0.12 },
           { "id": "body/WholeBody/006", "value": -0.50 },
           { "id": "body/WholeBody/007", "value": -18 },
           { "id": "body/WholeBody/008", "value": -16 },

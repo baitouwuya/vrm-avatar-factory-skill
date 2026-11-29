@@ -446,13 +446,14 @@ def measure_face_from_image(tpose_path: Path, landmarks_px: dict[str, Any]) -> d
         is_hetero = float(np.linalg.norm(c1 - c2)) > 0.22
 
     # 6. Emit target-ratio-driven Stage 2 face_sculpt config directly matched to this 2D image!
+    face_w_over_head_h = float(face_w_px) / float(true_head_h)
     face_sculpt_rec = {
-        "enabled": bool(eye_h_over_head >= 0.175 or chin_gap_over_eye_h <= 1.35),
-        "target_eye_h_over_head": round(float(np.clip(eye_h_over_head, 0.14, 0.27)), 3),
-        "target_chin_gap_over_eye_h": round(float(np.clip(chin_gap_over_eye_h, 0.72, 1.55)), 3),
-        "face_width_scale": round(float(np.clip(0.84 + 0.12 * (1.0 - np.clip((eye_h_over_head - 0.16) / 0.10, 0.0, 1.0)), 0.84, 0.96)), 3),
-        "jaw_taper": round(float(np.clip(0.82 + 0.14 * jaw_roundness, 0.84, 0.96)), 3),
-        "chin_round_lift": round(float(np.clip(0.006 + 0.008 * jaw_roundness, 0.006, 0.014)), 4),
+        "enabled": bool(eye_h_over_head >= 0.175 or chin_gap_over_eye_h <= 1.35 or face_w_over_head_h <= 0.56),
+        "target_eye_h_over_head": round(float(np.clip(eye_h_over_head, 0.14, 0.26)), 3),
+        "target_chin_gap_over_eye_h": round(float(np.clip(chin_gap_over_eye_h, 0.78, 1.55)), 3),
+        "target_face_w_over_head_h": round(float(np.clip(face_w_over_head_h, 0.42, 0.62)), 3),
+        "jaw_taper": round(float(np.clip(0.76 + 0.10 * jaw_roundness, 0.76, 0.88)), 3),
+        "chin_round_lift": 0.003,
         "resting_expression": rec_resting,
     }
     return {
@@ -461,6 +462,7 @@ def measure_face_from_image(tpose_path: Path, landmarks_px: dict[str, Any]) -> d
         "face_w_px": int(face_w_px),
         "eye_h_px": int(eye_h_px),
         "chin_gap_px": int(chin_gap_px),
+        "face_w_over_head_h": round(face_w_over_head_h, 3),
         "eye_h_over_head": round(eye_h_over_head, 3),
         "chin_gap_over_eye_h": round(chin_gap_over_eye_h, 3),
         "eye_center_y_frac": round(eye_center_y_frac, 3),
@@ -533,9 +535,18 @@ def render_face_match_board(ref_image: Path, rendered_front: Path, out_path: Pat
             fx1 = int((best[:, 1].max() + 1) * sc)
             cx = int(round(0.5 * (fx0 + fx1)))
             chin_y = fy1
-            face_w = max(fx1 - fx0, 24)
-            # Standard portrait framing driven by chin_y & face_w: chin sits at 80% down, face_w spans ~34% of box!
-            box_h = int(round(face_w / 0.34))
+            # Normalize strictly by TRUE HEAD HEIGHT (hair crown to chin — NOT face_w!) so face-width errors
+            # are 100% visible in the Red/Cyan overlay instead of hidden by shrinking the 3D hair/ears!
+            # Find hair top along central column (excluding dark/uniform border background)
+            bg_ref = np.median(np.vstack([arr[0, :, :], arr[-1, :, :], arr[:, 0, :], arr[:, -1, :]]), axis=0)
+            col_slice = arr[:chin_y, max(0, cx - int(0.18 * (fx1 - fx0))) : min(w_im, cx + int(0.18 * (fx1 - fx0))), :]
+            # Detect hair-crown top (bright/saturated hair pixels distinct from dark/gray background)
+            bg_diff = np.linalg.norm(col_slice - bg_ref[None, None, :], axis=2)
+            row_fg = (bg_diff > 28.0).mean(axis=1) > 0.20
+            ys_crown = np.flatnonzero(row_fg)
+            crown_y = int(ys_crown[0]) if ys_crown.size >= 10 else int(lm["crown_y"])
+            head_h_true = max(chin_y - crown_y, int((fx1 - fx0) * 1.15), 40)
+            box_h = int(round(head_h_true / 0.62))
             y_top = int(round(chin_y - 0.80 * box_h))
         else:
             crown_y = int(lm["crown_y"])
