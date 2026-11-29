@@ -174,30 +174,97 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
 
 ---
 
-## 7. Long Back-Combed Hair, Plumb-Line Front Tendrils, Pleated Skirt & Under-Sleeve AO Delight
-- Use `anchor_x_by_chroma_chin: true` when one-sided head ornaments (flowers/ribbons/horns) would bias wig X-centering.
-- Use `comb_back_hair` + `full_body_outfit_clearance: true` so back hair sweeps cleanly behind the virtual 72° lowered-arm/puffy-sleeve corridor BEFORE SpringBones are built, while front cheek tendrils drape straight down off the bust apex via the monotonic gravity plumb-line envelope.
-- Use `subdivide_long_skirt_edges: true` on tall pleated skirts (cuts weight cliffs >95%) and `delight_under_sleeve_ao: true` on puffy/bell sleeves to remove Tripo-baked dark gray underside shadows while preserving gold embroidery.
-- Stage 3 automatically renders High-Contrast `qa_semantic_flatcolor.png` (unlit semantic flat-color) & `qa_clipping_diff_map.png` (red=clip, blue=float) via `qa_high_contrast.py`.
+## 6. MToon1 Skin Parity & Linear Exposure Calibration
+
+```json
+{
+  "mtoon1_calibration": {
+    "bright_garment_base_color_linear": [0.66, 0.66, 0.68, 1.0],
+    "highlight_clipping_ratio_max": 0.05,
+    "global_binary_despill": {
+      "bare_skin": false,
+      "colored_garment": false,
+      "cyan_head_strip_only": true
+    }
+  },
+  "skin_parity": {
+    "isolate_unstripped_module_skin": true,
+    "strip_normal_map_on_skin": true,
+    "inherit_from_base_body_skin": [
+      "baseColorFactor",
+      "shadeColorFactor",
+      "shadingShiftFactor",
+      "shadingToonyFactor",
+      "giEqualizationFactor"
+    ]
+  }
+}
+```
+
+---
+
+## 7. Long Back-Combed Hair, Watertight Collar/Waist, Skirt Pendants & Under-Sleeve AO Delight
+- **Wig X-Center & Back-Hair Combing (`fit_overrides.hair_ears`)**: Use `anchor_x_by_chroma_chin: true` when one-sided head ornaments (flowers/ribbons/horns) would bias wig X-centering, and preserve `scale_xyz: [1, 1, 1]`. Enable `back_hair_drape.comb_back_hair` + `full_body_outfit_clearance: true` so back hair sweeps cleanly behind the virtual 72° lowered-arm/puffy-sleeve corridor BEFORE 6-segment `bob_hair` SpringBones are built, while `front_tendril_trim_z_m` + `front_tendril_taper_m` trim shredded lower claw webs into sleek plumb-line cheek locks (isolated from `BobHair` via `sideburn_owned_verts`).
+- **Watertight Collar & Waist Sealing (`fit_overrides` + `modules[outfit_body]`)**: Pair `fit_overrides.neck_keep_below_m` / `neck_keep_radius_m` (Neck-to-Collarbone `Body` Visibility Seal) with `collar_clamp.snug_to_neck: true` (snugs gaping rear/side collars to `+6.0..6.5 mm` off VRoid neck/trapezius) and two-pass `seal_skirt_waist_gap` (0.2mm welded open-rim extrusion + dynamic 9×7 raycast corset-tucked V-notch seal patch).
+- **Pleated Skirt Continuity, Independent 3D Pendants & Sleeve AO Delight**: Enable `subdivide_long_skirt_edges: true` on tall pleated skirts, `material_stylization.cloth.delight_under_sleeve_ao: true` on hollow puffy/bell sleeves (lifts dark baked AO while preserving gold/orange embroidery), and `physics_spec.skirt_pendants` (0.3mm welded true 3D ribbons/tassels parented to nearest `SEC_Skirt_*` or `Hips`/`Spine` with `exclude_bottom_anchored_straps: true`).
+- Stage 3 automatically renders the **3-Board High-Contrast QA Trinity** (`qa_semantic_flatcolor.png`, `qa_clipping_diff_map.png`, `qa_face_orientation.png`) via `qa_high_contrast.py`.
 
 ```json
 {
   "fit_overrides": {
-    "anchor_x_by_chroma_chin": true,
-    "full_body_outfit_clearance": true,
-    "subdivide_long_skirt_edges": true,
-    "comb_back_hair": {
-      "enabled": true,
-      "rear_margin_m": 0.030,
-      "flank_sweep_m": 0.024,
-      "x_gather_ratio": 0.44
+    "neck_keep_below_m": 0.055,
+    "neck_keep_radius_m": 0.062,
+    "hair_ears": {
+      "anchor_x_by_chroma_chin": true,
+      "scale_xyz": [1.0, 1.0, 1.0],
+      "back_hair_drape": {
+        "enabled": true,
+        "full_body_outfit_clearance": true,
+        "front_tendril_trim_z_m": 1.18,
+        "front_tendril_taper_m": 0.042,
+        "comb_back_hair": {
+          "enabled": true,
+          "z_top_m": 1.405,
+          "z_full_m": 1.235,
+          "rear_margin_m": 0.030,
+          "lowered_arm_extra_m": 0.028,
+          "flank_sweep_m": 0.024,
+          "x_gather_ratio": 0.44
+        }
+      }
     }
   },
-  "cloth_overrides": {
-    "delight_under_sleeve_ao": true
+  "modules": [
+    {
+      "name": "outfit_body",
+      "subdivide_long_skirt_edges": true,
+      "skirt_max_edge_m": 0.044,
+      "collar_clamp": {
+        "enabled": true,
+        "snug_to_neck": true,
+        "front_chin_clearance_m": 0.014,
+        "back_chin_clearance_m": 0.004,
+        "snug_target_clear_m": 0.0065,
+        "snug_min_clear_m": 0.0060
+      },
+      "seal_skirt_waist_gap": {
+        "enabled": true,
+        "extrude_open_rim": true,
+        "extrude_dz_m": 0.030,
+        "inward_min_m": 0.0045
+      }
+    }
+  ],
+  "material_stylization": {
+    "cloth": {
+      "delight_under_sleeve_ao": true,
+      "under_sleeve_target_rgb": [0.87, 0.83, 0.79]
+    }
   },
   "physics_spec": {
+    "gravity_dir": [0, -1, 0],
     "bob_hair": {
+      "enabled": true,
       "chains": 10,
       "bones_per_chain": 6,
       "az_start_deg": 24,
@@ -226,35 +293,6 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
       "gravity_power": 0.42,
       "hit_radius": 0.010
     }
-  }
-}
-```
-
----
-
-## 6. MToon1 Skin Parity & Linear Exposure Calibration
-
-```json
-{
-  "mtoon1_calibration": {
-    "bright_garment_base_color_linear": [0.66, 0.66, 0.68, 1.0],
-    "highlight_clipping_ratio_max": 0.05,
-    "global_binary_despill": {
-      "bare_skin": false,
-      "colored_garment": false,
-      "cyan_head_strip_only": true
-    }
-  },
-  "skin_parity": {
-    "isolate_unstripped_module_skin": true,
-    "strip_normal_map_on_skin": true,
-    "inherit_from_base_body_skin": [
-      "baseColorFactor",
-      "shadeColorFactor",
-      "shadingShiftFactor",
-      "shadingToonyFactor",
-      "giEqualizationFactor"
-    ]
   }
 }
 ```

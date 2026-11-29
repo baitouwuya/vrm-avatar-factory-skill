@@ -1,6 +1,6 @@
-# Universal Invariants, QA Gates & 14 Failure Modes
+# Universal Invariants, QA Gates & 16 Failure Modes
 
-Use this reference when diagnosing QA failures, interpreting `qa_report.json`, or verifying whether an avatar is ready for delivery.
+Use this reference when diagnosing QA failures, interpreting `qa_report.json` / `qa_high_contrast_report.json`, or verifying whether an avatar is ready for delivery.
 
 ---
 
@@ -9,16 +9,16 @@ Use this reference when diagnosing QA failures, interpreting `qa_report.json`, o
 | # | Invariant | Core Engineering Principle | Hard Gate |
 | :--- | :--- | :--- | :--- |
 | **Inv 01** | **Cross-Material Skin Parity** | Unstripped module bare skin (thighs/hands/neck) must split into a dedicated **normal-map-free** material inheriting exact base-body MToon1 `baseColorFactor / shadeColorFactor / shadingShiftFactor / shadingToonyFactor / giEqualizationFactor`. | `skin_tone_parity == PASS` |
-| **Inv 02** | **Linear-Space Highlight Headroom** | MToon1 `baseColorFactor` is linear (`0.85` linear ≈ `0.93` sRGB). Bright/white/silver cloth keeps 15–25% headroom (`[0.62, 0.70]`). Never run global binary despill on bare skin or colored cloth. | `highlight_clipping_ratio < 5%` |
+| **Inv 02** | **Linear-Space Highlight Headroom** | MToon1 `baseColorFactor` is linear (`0.85` linear ≈ `0.93` sRGB). Bright/white/silver cloth keeps 15–25% headroom (`[0.62, 0.70]`). Never run global binary despill on bare skin or colored cloth. Delight dark baked AO on hollow puffy-sleeve undersides (`delight_under_sleeve_ao`). | `highlight_clipping_ratio < 5%` |
 | **Inv 03** | **Relative Anatomical Anchors** | Zero hardcoded meters. Anchor all vertical cutoffs, collar clearances, hem seams, wig offsets, and colliders to measured `neck.z / upperArm.z / chest.z / hips.z / upperLeg.z / height`. | Scales cleanly `135–185 cm` |
-| **Inv 04** | **Natural-Pose + Pure-Geometry QA** | Never trust T-Pose alone. Verify in a **fresh Blender import** under 68° relaxed standing + 42° A-Pose + 55° arms raised + **15-substep 75° high knee** + head tilt + walk twist. | `pose_base_poke_count == 0` · `front_backface_hole_count == 0` · `hair_forehead_gap <= 0.045 m` · `|hair_crown_x_offset_m| <= 0.012 m` |
-| **Inv 05** | **Surface-Fitted Colliders & Identity Skeleton** | Sample underlying mesh surface (`Adaptive_*`, excluding T-Pose sleeves for hair); check **both** `head_local` (root `*_1`) and `tail_local`; keep wide A-line `skirt_leg_follow = 0.0`; normalize all bones to identity rotation `[0,0,0,1]` post-export. | `non_identity_human_bones == 0` · `non_identity_spring_joints == 0` · root-inclusive `rest_overlap == 0.0` (`min_clr >= +5 mm`) · `effective_physics_sway >= 3.0°` |
+| **Inv 04** | **Natural-Pose, Pure-Geometry & High-Contrast QA** | Never trust T-Pose or textured renders alone. Verify in a **fresh Blender import** under 68°/72° standing + 42° A-Pose + 55° arms raised + **15-substep 75° high knee** + twist/wave AND all **3 High-Contrast QA boards** (`qa_semantic_flatcolor.png`, `qa_clipping_diff_map.png`, `qa_face_orientation.png`). | `pose_base_poke_count == 0` · `front_backface_hole_count == 0` · `Stand 72°` arm-clip `< 250` · `Twist+Wave` arm-clip `< 350` · `0` green see-through holes · `hair_forehead_gap <= 0.045 m` · `|hair_crown_x_offset_m| <= 0.012 m` |
+| **Inv 05** | **Surface-Fitted Colliders & Identity Skeleton** | Sample underlying mesh surface (`Adaptive_*`, excluding T-Pose sleeves for hair) + split solid-body hair colliders (`HairBackTorsoCore`/`HairFrontTorsoCore`/`HairSkirtCore`/per-sphere rest-clamped `HairUpperArm_L/R` & `HairForearmHand_L/R`); check **both** `head_local` (root `*_1`) and `tail_local`; keep wide A-line `skirt_leg_follow = 0.0`; normalize all bones to identity rotation `[0,0,0,1]` post-export. | `non_identity_human_bones == 0` · `non_identity_spring_joints == 0` · root-inclusive `rest_overlap == 0.0` (`min_clr >= +5 mm`) · `effective_physics_sway >= 3.0°` |
 
 ---
 
-## 2. Empirical Numeric Bounds Dictionary
+## 2. Empirical Numeric Bounds & High-Contrast QA Gates
 
-| Metric / Parameter | Recommended Bound | Notes |
+| Metric / Parameter | Recommended Bound / Hard Gate | Notes |
 | :--- | :--- | :--- |
 | `supported_avatar_height_cm` | `135 – 185 cm` | Landmark-relative scaling |
 | `bright_garment_linear_base_color` | `[0.62, 0.70]` | Linear MToon1 headroom |
@@ -26,15 +26,19 @@ Use this reference when diagnosing QA failures, interpreting `qa_report.json`, o
 | `standing_shoulder_ratio` (oversized) | `[0.22, 0.255]` | Prevents linebacker puff |
 | `smart_uv_island_purity_gate` | `>= 0.88` | Hybrid UV + HSV/PBR fallback |
 | `hair_forehead_gap` | `<= 0.045 m` (target `~0.026 m`) | Snug bangs without flat skull |
-| `hair_crown_x_offset_m` | `|offset| <= 0.012 m` | Crown-band symmetric center |
+| `hair_crown_x_offset_m` | `|offset| <= 0.012 m` | Crown-band or chroma-chin center |
 | `front_seat_min_alpha` | `>= 0.85` | Preserves round cranium |
 | `springbone_rest_overlap` (root-inclusive) | `0.0` (`min_clearance >= +0.005 m`) | Checks root `*_1` + tail |
 | `non_identity_human_bones` / `spring_joints` | `0` / `0` | Prevents Warudo gravity flip |
 | `effective_physics_sway` | `>= 3.0°` | Confirms live secondary motion |
+| `Stand 72°` `clip_arms_verts` (`qa_clipping_diff_map.png`) | `< 250` (**HARD FAIL `>= 250`**; early alert `>= 40`) | Catches lowered-arm hair skewering |
+| `Twist+Wave` `clip_arms_verts` (`qa_clipping_diff_map.png`) | `< 350` (**HARD FAIL `>= 350`**; early alert `>= 40`) | Catches dynamic arm-sweep hair clipping |
+| `qa_face_orientation.png` Neon Green holes | `0` (**HARD FAIL on any green see-through cutout**) | Inspect Full Front/Back + Macro Collarbone (with & without hair) |
+| `qa_semantic_flatcolor.png` region integrity | `0` Hot Magenta skin pokes; front tendrils 100% Bright Yellow; pendants Neon Lime | Exposes hijacked sideburns & unrigged pendants instantly |
 
 ---
 
-## 3. All 14 Root-Cause Failure Modes (Diagnostic Table)
+## 3. All 16 Root-Cause Failure Modes (Diagnostic Table)
 
 | ID | Failure Mode | Root Cause | Signal | Universal Fix |
 | :--- | :--- | :--- | :--- | :--- |
@@ -52,4 +56,5 @@ Use this reference when diagnosing QA failures, interpreting `qa_report.json`, o
 | **PF12** | **Warudo / UniVRM 1.0 Anti-Gravity 180° Flip** | Non-identity Humanoid bones trigger Warudo `BoneNormalizer` → `Vrm10SpringBoneJointBackup` calls `TransformDirection(m_gravityDir)` on 180°-rotated Blender bones, flipping gravity upward! | `Player.log`: `Bone ... has non-zero local rotation. Normalizing` | Run `normalize_vrm1_skeleton_identity()` post-export (`non_identity_human_bones == 0`, `max_bind_err == 0.0`) so `WARUDO_NORMALIZE_TRIGGERS == 0`. *(See Deep-Dive: `warudo-gravity-flip.md`)* |
 | **PF13** | **Asymmetric Face X-Bias, Flat Skull & Ghost Sleeve Shelf** | Green-face median X skewed by side bangs; low `alpha` squashes skull; hair BVH includes T-Pose sleeves at `|X|≈0.28 m`. | `|hair_crown_x_offset_m| > 0.012 m`, flat back skull, `Adaptive_BobHair max|X| > 0.20 m` | Center X on symmetric crown band `zf ∈ [0.78, 0.96]`; rigid backward shift + `front_seat_min_alpha >= 0.85`; exclude `|X| > 0.145 m` / `Y > 0.105 m` from hair BVH. *(See Deep-Dives: `wig-head-fit-trilemma.md`, `ahoge-and-ghost-sleeve.md`)* |
 | **PF14** | **Lateral Ear Stub/Split/Rubber & Stiff Curved Ahoge** | Old `ears` assumed upright rabbit ears; high Z-floor split ears in half; low stiffness bent tips into rubber U-shapes; vertical-Z ahoge truncated curved arc. | `earJoints == 0`, ear split/twisting, stiff ahoge | `lateral_ear_repose` if back-sweep >35° + `ears.orientation="lateral"` (3D tube weight + `ear_owned_verts` + cartilage `0.80→0.52, gravity 0.02` + `IsLateral` base-pivot perk); 3D curved-arc 3-joint `ahoge` (`0.24→0.21, gravity 0.08`). *(See Deep-Dive: `lateral-ears-cartilage.md`)* |
-| **PF15** | **Lowered-Arm Hair Skewering, Shrinkwrapped/Hijacked Front Tendrils, Collarbone Over-Stripping & Under-Sleeve Baked AO** | Wide T-pose back hair sits inside the 72° lowered-arm corridor; `BobHair` overwrites `Sideburn_L/R` causing 90° broken hooks on head turns; `strip_generated_skin` chews holes in ivory high-neck collarbones; Tripo bakes dark gray AO into hollow puffy-sleeve undersides. | `clip_arms_verts >= 250` in `Stand 72°`, Cyan front tendrils, red collarbone holes in Face Orientation, dark gray raised sleeve | Enable `comb_back_hair` BEFORE building 6-segment `bob_hair` chains + per-sphere rest-clamped `HairBackTorsoCore`/`HairFrontTorsoCore`/`HairSkirtCore`/`HairUpperArm`/`HairForearmHand` + `HairWall`; isolate `sideburn_owned_verts` from `BobHair` + `front_tendril_trim_z_m` / plumb-line drape; keep `neck_cut_z_m` strictly above collar rim; enable `delight_under_sleeve_ao`; inspect all 3 High-Contrast QA boards (`qa_semantic_flatcolor.png`, `qa_clipping_diff_map.png`, `qa_face_orientation.png` Blue=Front/Red=Back/Green=Hole via `qa_high_contrast.py`). |
+| **PF15** | **Lowered-Arm Hair Skewering, Hijacked Front Tendrils & Under-Sleeve Baked AO** | Wide T-pose back hair sits inside the 72° lowered-arm corridor; `BobHair` overwrites `Sideburn_L/R` causing 90° broken hooks on head turns; one-sided ornaments skew wig X-center; Tripo bakes dark brownish-gray AO into hollow puffy-sleeve undersides. | `Stand 72°` `clip_arms_verts >= 250` or `Twist+Wave >= 350` in `qa_clipping_diff_map.png`; Cyan front tendrils in `qa_semantic_flatcolor.png`; dark gray raised sleeve underside. | Enable `anchor_x_by_chroma_chin: true` (preserve `scale_xyz: [1,1,1]`); enable `back_hair_drape.comb_back_hair` BEFORE building 6-segment `bob_hair` chains (`gravity_power: 0.50`, `hit_radius: 0.018`) + split `HairBackTorsoCore`/`HairFrontTorsoCore`/`HairSkirtCore` + per-sphere rest-clamped `HairUpperArm_L/R` & `HairForearmHand_L/R` + `HairWall_BobHair_i`; enforce exclusive `sideburn_owned_verts` + `front_tendril_trim_z_m`/`front_tendril_taper_m`; enable `material_stylization.cloth.delight_under_sleeve_ao: true`. *(See Deep-Dive: `high-contrast-qa-and-hair-combing.md`)* |
+| **PF16** | **Waist/Navel V-Notch Hole, Hollow Neck/Collarbone Cutout & Detached/Static Skirt Pendants** | Skirt top rim or flat plateau stops below an overlying corset V-notch; loose base-occlusion or low `neck_cut_z_m` chews holes in VRoid neck/collarbone skin while wide rear collars gap open; free-hanging 3D ribbons/tassels either sit static/unrigged, tear off moving pleats, or get mis-rigged when bottom-anchored straps are included; tall skirt edges create weight cliffs. | Neon Green see-through hole or hollow Red collar bowl in `qa_face_orientation.png` (collarbone or waist/navel); pendants missing Neon Lime tag in `qa_semantic_flatcolor.png`, static in Warudo, or detaching from skirt pleats; tall skirt `mesh_weight_cliff_edges > 50`. | Enable `fit_overrides.neck_keep_below_m` / `neck_keep_radius_m` (Neck-to-Collarbone `Body` Visibility Seal), `collar_clamp.snug_to_neck: true`, and keep `skin_strip.neck_cut_z_m` strictly above collar rim (`force_cap: true`); enable two-pass `seal_skirt_waist_gap` (0.2mm welded open-rim extrusion + dynamic 9×7 raycast corset-tucked V-notch seal patch); enable `subdivide_long_skirt_edges: true`; enable `physics_spec.skirt_pendants` (0.3mm welded islands parented to nearest `SEC_Skirt_*` or `Hips`/`Spine` + moving `Adaptive_Pendant_*` backstops + `exclude_bottom_anchored_straps: true`). *(See Deep-Dive: `high-contrast-qa-and-hair-combing.md`)* |

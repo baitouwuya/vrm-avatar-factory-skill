@@ -32,10 +32,10 @@ description: >-
         [03B+04A+04B 🔗 Stage 2] Single Blender run: fit + strip + seam-safe rig + SpringBone + MToon1 + identity-skeleton VRM 1.0 export
                  │
                  ▼ (chain immediately)
-        [05 🔗 Stage 3] Fresh-import headless Blender QA (68° standing + 5 poses + 15-substep high knee)
+        [05 🔗 Stage 3] Fresh-import headless Blender QA (68°/72° standing + 5 poses + 15-substep high knee + 3-Board High-Contrast QA Trinity)
                  │ (if gate fails → hot-iterate Stage 2 via JSON specPatch in ~2 min)
                  ▼
-        [06+07 🔗 Stage 4] Optional Warudo real-time 3-point studio showcase (WARUDO_NORMALIZE_TRIGGERS == 0) + 50/50 delivery
+        [06+07 🔗 Stage 4] Optional Warudo real-time 3-point studio showcase (WARUDO_NORMALIZE_TRIGGERS == 0 + dense 1.5fps audit) + 50/50 delivery
 ```
 
 ### Route Selection
@@ -51,7 +51,7 @@ description: >-
 1. **Invariant 01 — Cross-Material Skin Parity**: Isolate unstripped module skin onto a dedicated **normal-map-free** material inheriting the exact base-body MToon1 `baseColorFactor / shadeColorFactor / shadingShiftFactor / shadingToonyFactor / giEqualizationFactor` (`skin_tone_parity == PASS`).
 2. **Invariant 02 — Linear-Space Highlight Headroom**: MToon1 `baseColorFactor` is **linear** (`0.85` linear ≈ `0.93` sRGB). Keep bright/white garments in `[0.62, 0.70]` linear (`highlight_clipping_ratio < 5%`) and NEVER run global binary despill on skin or colored cloth.
 3. **Invariant 03 — Relative Anatomical Anchors**: Zero hardcoded meters. Anchor all cutoffs, collar clearances, hem seams, wig alignment, and colliders to measured skeleton landmarks (`neck.z`, `upperArm.z`, `chest.z`, `hips.z`, `upperLeg.z`, `height`).
-4. **Invariant 04 — Natural-Pose & Pure-Geometry QA**: Never trust T-Pose alone. Always verify in a **fresh Blender import** across 68° relaxed standing + 5 poses (including **15-substep continuous 75° high knee**): `pose_base_poke_count == 0`, `front_backface_hole_count == 0`, `hair_forehead_gap <= 0.045 m`, `|hair_crown_x_offset_m| <= 0.012 m`, `effective_physics_sway >= 3.0°`.
+4. **Invariant 04 — Natural-Pose, Pure-Geometry & High-Contrast QA**: Never trust T-Pose or textured renders alone. Always verify in a **fresh Blender import** across 68°/72° standing + 5 poses (including **15-substep 75° high knee**) AND all **3 High-Contrast QA boards** (`qa_semantic_flatcolor.png`, `qa_clipping_diff_map.png`, `qa_face_orientation.png`): `pose_base_poke_count == 0`, `front_backface_hole_count == 0`, zero Neon Green see-through holes, `Stand 72°` arm-clip `< 250`, `Twist+Wave` arm-clip `< 350`, `hair_forehead_gap <= 0.045 m`, `|hair_crown_x_offset_m| <= 0.012 m`, `effective_physics_sway >= 3.0°`.
 5. **Invariant 05 — Surface-Fitted Colliders & Identity Skeleton**: Bind hanging chains to surface-sampled `Adaptive_*` colliders (excluding T-Pose sleeves for hair) with **root-inclusive** `rest_overlap == 0.0` (`min_clearance >= +5 mm`). Always normalize exported VRM 1.0 skeletons to identity local rotations (`non_identity_human_bones == 0`, `non_identity_spring_joints == 0`) so UniVRM/Warudo never flips downward gravity upward.
 
 ---
@@ -61,8 +61,8 @@ description: >-
 | When you need… | Open ONLY this file |
 | :--- | :--- |
 | Exact CLI flags, concurrency caps (`Stage 0A = 1`, `Stage 1 = parallel`), and per-stage gates | [`references/01-stage-playbook.md`](./references/01-stage-playbook.md) |
-| Full 5 invariants, numeric QA dictionary, and all 14 root-cause failure modes | [`references/02-invariants-and-qa-gates.md`](./references/02-invariants-and-qa-gates.md) |
-| Ready-to-adapt declarative JSON recipes (VRoid, oversized, fitted, long hair/ears/ahoge, A-line skirt, MToon1) | [`references/03-recipes-and-specs.md`](./references/03-recipes-and-specs.md) |
+| Full 5 invariants, numeric & High-Contrast QA gates, and all 16 root-cause failure modes | [`references/02-invariants-and-qa-gates.md`](./references/02-invariants-and-qa-gates.md) |
+| Ready-to-adapt declarative JSON recipes (VRoid, oversized, fitted, hair/ears/ahoge, A-line skirt, MToon1, back-combed hair & pendants) | [`references/03-recipes-and-specs.md`](./references/03-recipes-and-specs.md) |
 | Installing Blender, VRM Add-on, VRoid Studio, `vrm-ctl`, `tripo-cli`, Warudo, or writing `config/env.json` | [`references/04-external-tools-setup.md`](./references/04-external-tools-setup.md) |
 | Starter templates for `config/env.json` or `character_spec.json` | [`templates/env.example.json`](./templates/env.example.json) / [`templates/character_spec.example.json`](./templates/character_spec.example.json) |
 | **Deep-Dive** · Wig off-center, protruding bangs, flat back skull, or forehead poke | [`references/deep-dives/wig-head-fit-trilemma.md`](./references/deep-dives/wig-head-fit-trilemma.md) |
@@ -70,11 +70,12 @@ description: >-
 | **Deep-Dive** · Lateral/animal/elf ears stiff, split-deformed, rubbery, or swept backward | [`references/deep-dives/lateral-ears-cartilage.md`](./references/deep-dives/lateral-ears-cartilage.md) |
 | **Deep-Dive** · Long curved ahoge stiff/truncated, or hair floating on invisible T-Pose sleeve shelf | [`references/deep-dives/ahoge-and-ghost-sleeve.md`](./references/deep-dives/ahoge-and-ghost-sleeve.md) |
 | **Deep-Dive** · Wide A-line skirt crumpling on legs or failing 75° high-knee test | [`references/deep-dives/aline-skirt-and-high-knee.md`](./references/deep-dives/aline-skirt-and-high-knee.md) |
+| **Deep-Dive** · Lowered-arm hair skewering, hijacked tendrils, collarbone/navel holes, static pendants, or 3-Board High-Contrast QA | [`references/deep-dives/high-contrast-qa-and-hair-combing.md`](./references/deep-dives/high-contrast-qa-and-hair-combing.md) |
 | **Deep-Dive** · Pipeline taking > 60 min — optimizing concurrency & cutting rework 3× | [`references/deep-dives/oneshot-3x-speedup.md`](./references/deep-dives/oneshot-3x-speedup.md) |
 
 ---
 
-## 4. Integrated Executable Scripts (`./scripts/`)
+## 4. Integrated Executable Scripts (`./scripts/` — 14 Python Scripts + Unity C#)
 
 First run **once** per machine to generate `config/env.json`:
 ```bash
@@ -91,10 +92,12 @@ python skills/vrm-avatar-factory/scripts/env_check.py
 | Stage 0C | [`scripts/stage0_audit_base.py`](./scripts/stage0_audit_base.py) | Headless Blender base VRM auditor & 4-view orthographic renderer |
 | Stage 1A/1B | [`scripts/stage1_tripo_gen.py`](./scripts/stage1_tripo_gen.py) | Pixel-locked 4-view turnaround (avatar-only) + Tripo P2 clay + Smart UV + 4K/8K PBR |
 | Stage 1B | [`scripts/stage1_mesh_review.py`](./scripts/stage1_mesh_review.py) | Batch 4-view clay & textured mesh review renderer |
-| Stage 2 | [`scripts/stage2_fit_rig_vrm.py`](./scripts/stage2_fit_rig_vrm.py) | Core assembly engine: fit, strip, seam-safe rig, SpringBone, MToon1 & identity-skeleton VRM 1.0 export |
-| Stage 3 | [`scripts/stage3_qa.py`](./scripts/stage3_qa.py) | Fresh-import VRM 1.0 structural, pure-geometry & multi-pose studio QA |
+| Stage 2 | [`scripts/stage2_fit_rig_vrm.py`](./scripts/stage2_fit_rig_vrm.py) | Core assembly engine: fit, comb, strip/seal, seam-safe rig, SpringBone, MToon1 & identity-skeleton VRM 1.0 export |
+| Stage 3 | [`scripts/stage3_qa.py`](./scripts/stage3_qa.py) | Fresh-import VRM 1.0 structural, pure-geometry & multi-pose studio QA (auto-invokes High-Contrast QA) |
+| Stage 3 (High-Contrast) | [`scripts/qa_high_contrast.py`](./scripts/qa_high_contrast.py) | 3-Board High-Contrast QA Trinity (`qa_semantic_flatcolor.png`, `qa_clipping_diff_map.png`, `qa_face_orientation.png`) |
 | Stage 4 | [`scripts/stage4_warudo_showcase.py`](./scripts/stage4_warudo_showcase.py) | Warudo 3-point studio real-time recorder & contact sheet generator |
 | Stage 4 (Unity C#) | [`scripts/warudo/FactorySafePoseRuntime.cs`](./scripts/warudo/FactorySafePoseRuntime.cs) | Warudo safe-core pose guard + `IsLateral` cartilage ear liveliness |
 | Helpers | [`scripts/make_overlay_and_grid.py`](./scripts/make_overlay_and_grid.py) | Sub-second 4-panel Red/Blue overlay, 50/50 compare & contact sheets |
+| Helpers | [`scripts/stitch_contact_sheet.py`](./scripts/stitch_contact_sheet.py) | Standalone Pillow CLI wrapper for labeled multi-tile contact sheet stitching |
 
 > **Human-Friendly Visual Reference**: Open [`../../docs/index.html`](../../docs/index.html) directly in any browser (100% offline, Light Mode) for the interactive 11-node Graph View, visual before/after thumbnails, and collapsible deep-dive cards.

@@ -15,33 +15,61 @@
   "fit_overrides": {
     "hide_base_head": false,
     "base_clearance_m": 0.004,
+    "neck_keep_below_m": 0.055,
+    "neck_keep_radius_m": 0.062,
     "seat_front_overhang": true,
     "front_seat_min_alpha": 0.85,
     "bangs_clearance_m": 0.014,
     "cranium_tuck_m": 0.016,
-    "crown_tuck_m": 0.022
+    "crown_tuck_m": 0.022,
+    "hair_ears": {
+      "anchor_x_by_chroma_chin": true,
+      "scale_xyz": [1.0, 1.0, 1.0],
+      "back_hair_drape": {
+        "enabled": true,
+        "full_body_outfit_clearance": true,
+        "front_tendril_trim_z_m": 1.18,
+        "front_tendril_taper_m": 0.042,
+        "comb_back_hair": {
+          "enabled": true,
+          "z_top_m": 1.405,
+          "z_full_m": 1.235,
+          "rear_margin_m": 0.030,
+          "lowered_arm_extra_m": 0.028,
+          "flank_sweep_m": 0.024,
+          "x_gather_ratio": 0.44
+        }
+      }
+    }
   },
   "outfit_weight_tuning": {
     "skirt_leg_follow": 0.0,
     "smooth_torso_leg_seam": true,
     "weight_smooth_iters": 10
   },
+  "material_stylization": {
+    "enabled": true,
+    "cloth": {
+      "delight_under_sleeve_ao": true,
+      "under_sleeve_target_rgb": [0.87, 0.83, 0.79]
+    }
+  },
   "physics_spec": {
-    "gravity_dir": [0, 0, -1],
+    "gravity_dir": [0, -1, 0],
     "post_smooth_iters": 6,
     "bob_hair": {
       "enabled": true,
-      "chains": 9,
-      "bones_per_chain": 4,
-      "az_start_deg": -8,
-      "az_end_deg": 188,
+      "chains": 10,
+      "bones_per_chain": 6,
+      "az_start_deg": 24,
+      "az_end_deg": 156,
       "weight_blend": 0.96,
       "surface_clearance_m": 0.016,
-      "stiffness": 0.44,
-      "stiffness_tip": 0.26,
-      "drag": 0.42,
-      "gravity_power": 0.28,
-      "hit_radius": 0.012
+      "stiffness": 0.28,
+      "stiffness_tip": 0.14,
+      "drag": 0.34,
+      "gravity_power": 0.50,
+      "hit_radius": 0.018
     },
     "skirt": {
       "enabled": true,
@@ -55,6 +83,24 @@
       "drag": 0.46,
       "gravity_power": 0.34,
       "hit_radius": 0.020
+    },
+    "skirt_pendants": {
+      "enabled": false,
+      "module": "outfit_body",
+      "weld_dist_m": 0.0003,
+      "min_verts": 45,
+      "max_verts": 900,
+      "min_dz_m": 0.068,
+      "z_min_m": 0.38,
+      "z_max_m": 1.12,
+      "exclude_bottom_anchored_straps": true,
+      "bones_long": 3,
+      "bones_short": 2,
+      "stiffness": 0.34,
+      "stiffness_tip": 0.18,
+      "drag": 0.28,
+      "gravity_power": 0.42,
+      "hit_radius": 0.010
     }
   },
   "modules": [
@@ -67,7 +113,23 @@
       "texture_resolution": "8K",
       "face_limit": 50000,
       "rotation_deg": [0, 0, -90],
-      "cut_interleg_bridges": false
+      "cut_interleg_bridges": false,
+      "subdivide_long_skirt_edges": true,
+      "skirt_max_edge_m": 0.044,
+      "collar_clamp": {
+        "enabled": true,
+        "snug_to_neck": true,
+        "front_chin_clearance_m": 0.014,
+        "back_chin_clearance_m": 0.004,
+        "snug_target_clear_m": 0.0065,
+        "snug_min_clear_m": 0.0060
+      },
+      "seal_skirt_waist_gap": {
+        "enabled": true,
+        "extrude_open_rim": true,
+        "extrude_dz_m": 0.030,
+        "inward_min_m": 0.0045
+      }
     },
     {
       "name": "hair_ears",
