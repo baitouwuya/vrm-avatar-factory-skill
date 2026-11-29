@@ -159,45 +159,79 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
     else:
         leg_frac = inferred_leg_frac
 
-    # 5. Solve VRoid body/WholeBody sliders smoothly across 4.8..7.0 hair-head ratios
+    # 5. Solve VRoid body/WholeBody sliders smoothly across 3.0..7.0 hair-head ratios
     # Verified VRoid Studio anchors:
+    #   <=4.4 heads (chibi_super_4head): height=126cm, 003=+1.00, 004=+0.24, 006=-0.50, 019=-0.45, 021=-0.95 (+ Stage 2 chibi_reproportion for true 3.2-4.0 heads!)
     #   4.8 heads (doll_chibi_5head): height=142cm, 003=+0.65, 006=-0.22, 019=-0.12, 021=-0.55
     #   6.0 heads (anime_teen_6head): height=152cm, 003=+0.05, 006=+0.15, 019=-0.18, 021=-0.05
     #   6.6+ heads (slender_anime_65head): height=158cm, 003=-0.42, 006=+0.48, 019=-0.18, 021=+0.08
-    t = float(np.clip((effective_heads - 4.8) / (6.6 - 4.8), 0.0, 1.0))
-    head_003 = round(float(0.65 * (1.0 - t) + (-0.42) * t), 2)
-    head_004 = round(float(0.08 * (1.0 - t) + (-0.06) * t), 2)
-    neck_006 = round(float(np.clip(-0.22 * (1.0 - t) + 0.48 * t + (neck_drop_frac - 0.065) * 4.0, -0.35, 0.70)), 2)
-    shoulder_011 = round(float(-0.32 * (1.0 - t) + (-0.22) * t), 2)
-    arm_ratio = arm_span_px / float(body_h)
-    arm_016 = round(float(np.clip(-0.18 * (1.0 - t) + 0.32 * t + (arm_ratio - 0.90) * 1.5, -0.35, 0.65)), 2)
-    torso_019 = round(float(-0.12 * (1.0 - t) + (-0.18) * t), 2)
-    leg_021_base = -0.55 * (1.0 - t) + 0.08 * t
-    leg_021 = round(float(np.clip(leg_021_base + (leg_frac - 0.50) * 1.4, -0.65, 0.30)), 2)
-    foot_022 = round(float(0.15 * (1.0 - t) + (-0.04) * t), 2)
-    height_cm = round(float(142.0 + 16.0 * t), 1)
+    is_super_chibi = effective_heads < 4.55
+    if is_super_chibi:
+        tc = float(np.clip((effective_heads - 3.2) / (4.55 - 3.2), 0.0, 1.0))
+        head_003 = round(float(1.00 * (1.0 - tc) + 0.72 * tc), 2)
+        head_004 = round(float(0.24 * (1.0 - tc) + 0.12 * tc), 2)
+        neck_006 = round(float(np.clip(-0.50 * (1.0 - tc) + (-0.28) * tc, -0.55, -0.20)), 2)
+        shoulder_011 = round(float(-0.48 * (1.0 - tc) + (-0.36) * tc), 2)
+        arm_ratio = arm_span_px / float(body_h)
+        arm_016 = round(float(np.clip(-0.45 * (1.0 - tc) + (-0.24) * tc, -0.55, -0.15)), 2)
+        torso_019 = round(float(-0.45 * (1.0 - tc) + (-0.18) * tc), 2)
+        leg_021 = round(float(np.clip(-0.95 * (1.0 - tc) + (-0.65) * tc, -1.00, -0.55)), 2)
+        foot_022 = round(float(0.35 * (1.0 - tc) + 0.20 * tc), 2)
+        height_cm = round(float(126.0 + 12.0 * tc), 1)
+        closest_preset = "chibi_super_4head"
+        # Compute Stage 2 chibi_reproportion to bridge VRoid's ~4.4-head floor down to exact 3.0-4.2 head Q-version proportions
+        vroid_floor_heads = 4.60
+        target_heads = float(np.clip(effective_heads, 3.0, 4.45))
+        ratio_boost = vroid_floor_heads / max(target_heads, 2.8)
+        rec_head_scale = round(float(np.clip(1.0 + (ratio_boost - 1.0) * 0.65, 1.08, 1.36)), 3)
+        rec_leg_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.55), 0.76, 0.94)), 3)
+        rec_torso_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.35), 0.82, 0.96)), 3)
+        rec_arm_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.40), 0.80, 0.95)), 3)
+        recommended_chibi_reproportion = {
+            "enabled": bool(target_heads < 4.50),
+            "target_head_ratio": round(target_heads, 2),
+            "head_scale": rec_head_scale,
+            "head_width_scale": round(float(np.clip(1.0 + (rec_head_scale - 1.0) * 0.22, 1.0, 1.08)), 3),
+            "torso_z_scale": rec_torso_scale,
+            "leg_z_scale": rec_leg_scale,
+            "arm_len_scale": rec_arm_scale,
+        }
+    else:
+        t = float(np.clip((effective_heads - 4.8) / (6.6 - 4.8), 0.0, 1.0))
+        head_003 = round(float(0.65 * (1.0 - t) + (-0.42) * t), 2)
+        head_004 = round(float(0.08 * (1.0 - t) + (-0.06) * t), 2)
+        neck_006 = round(float(np.clip(-0.22 * (1.0 - t) + 0.48 * t + (neck_drop_frac - 0.065) * 4.0, -0.35, 0.70)), 2)
+        shoulder_011 = round(float(-0.32 * (1.0 - t) + (-0.22) * t), 2)
+        arm_ratio = arm_span_px / float(body_h)
+        arm_016 = round(float(np.clip(-0.18 * (1.0 - t) + 0.32 * t + (arm_ratio - 0.90) * 1.5, -0.35, 0.65)), 2)
+        torso_019 = round(float(-0.12 * (1.0 - t) + (-0.18) * t), 2)
+        leg_021_base = -0.55 * (1.0 - t) + 0.08 * t
+        leg_021 = round(float(np.clip(leg_021_base + (leg_frac - 0.50) * 1.4, -0.65, 0.30)), 2)
+        foot_022 = round(float(0.15 * (1.0 - t) + (-0.04) * t), 2)
+        height_cm = round(float(142.0 + 16.0 * t), 1)
+        closest_preset = (
+            "doll_chibi_5head"
+            if effective_heads <= 5.45
+            else ("anime_teen_6head" if effective_heads <= 6.25 else "slender_anime_65head")
+        )
+        recommended_chibi_reproportion = {"enabled": False}
 
-    closest_preset = (
-        "doll_chibi_5head"
-        if effective_heads <= 5.45
-        else ("anime_teen_6head" if effective_heads <= 6.25 else "slender_anime_65head")
-    )
     vroid_params = {
         "domain": "body",
         "changes": [
             {"id": "body/WholeBody/003", "value": head_003},
             {"id": "body/WholeBody/004", "value": head_004},
             {"id": "body/WholeBody/006", "value": neck_006},
-            {"id": "body/WholeBody/007", "value": -16},
-            {"id": "body/WholeBody/008", "value": -15},
+            {"id": "body/WholeBody/007", "value": -18 if is_super_chibi else -16},
+            {"id": "body/WholeBody/008", "value": -16 if is_super_chibi else -15},
             {"id": "body/WholeBody/011", "value": shoulder_011},
-            {"id": "body/WholeBody/012", "value": -0.50},
-            {"id": "body/WholeBody/013", "value": 0.15},
+            {"id": "body/WholeBody/012", "value": -0.70 if is_super_chibi else -0.50},
+            {"id": "body/WholeBody/013", "value": 0.05 if is_super_chibi else 0.15},
             {"id": "body/WholeBody/016", "value": arm_016},
-            {"id": "body/WholeBody/017", "value": -0.30},
-            {"id": "body/WholeBody/018", "value": -0.14},
+            {"id": "body/WholeBody/017", "value": -0.15 if is_super_chibi else -0.30},
+            {"id": "body/WholeBody/018", "value": 0.12 if is_super_chibi else -0.14},
             {"id": "body/WholeBody/019", "value": torso_019},
-            {"id": "body/WholeBody/020", "value": -0.20},
+            {"id": "body/WholeBody/020", "value": -0.15 if is_super_chibi else -0.20},
             {"id": "body/WholeBody/021", "value": leg_021},
             {"id": "body/WholeBody/022", "value": foot_022},
         ],
@@ -225,6 +259,7 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
         "closest_preset": closest_preset,
         "recommended_height_cm": height_cm,
         "recommended_vroid_params": vroid_params,
+        "recommended_chibi_reproportion": recommended_chibi_reproportion,
     }
 
 

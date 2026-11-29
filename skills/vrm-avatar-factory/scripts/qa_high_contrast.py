@@ -373,6 +373,28 @@ def _build_region_bvhs_evaluated(
         verts.extend((p0, p1, p2))
         tris.append((base, base + 1, base + 2))
 
+    # Measure skull Z floor dynamically from evaluated Face mesh (works at ANY height: 0.9m Chibi to 1.9m tall!)
+    skull_z_floor = None
+    for obj in objects:
+        if obj.type == "MESH" and s3.is_face_mesh(obj):
+            eval_f = obj.evaluated_get(depsgraph)
+            fm = eval_f.to_mesh()
+            try:
+                if len(fm.vertices) > 0:
+                    wmf = eval_f.matrix_world
+                    fzs = [(wmf @ v.co).z for v in fm.vertices]
+                    skull_z_floor = min(fzs) - 0.04
+            finally:
+                eval_f.to_mesh_clear()
+            break
+    if skull_z_floor is None:
+        all_zs = [
+            (o.matrix_world @ Vector(c)).z
+            for o in objects if o.type == "MESH"
+            for c in o.bound_box
+        ]
+        skull_z_floor = (min(all_zs) + 0.78 * (max(all_zs) - min(all_zs))) if all_zs else 1.00
+
     for obj in objects:
         if obj.type != "MESH" or s3.is_hair_mesh(obj):
             continue
@@ -397,8 +419,8 @@ def _build_region_bvhs_evaluated(
                     continue
                 if is_base:
                     # Include full head skull in "face" (head-shell) even if scalp material is hidden
-                    # so back-of-head hair measures true clearance to the skull instead of turning fake blue!
-                    if (p0.z + p1.z + p2.z) / 3.0 >= 1.32:
+                    # so back-of-head hair measures true clearance to the skull at any height (Chibi or tall)!
+                    if (p0.z + p1.z + p2.z) / 3.0 >= skull_z_floor:
                         add_tri("face", p0, p1, p2)
                     if tri.material_index in hidden_slots:
                         continue

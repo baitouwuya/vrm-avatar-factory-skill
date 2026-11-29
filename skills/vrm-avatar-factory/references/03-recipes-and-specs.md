@@ -296,3 +296,70 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
   }
 }
 ```
+
+---
+
+## 9. Q-Version / Chibi Recipe (3.2–4.2 Head Ratio + Furisode Sleeves + Curved Tail + Exposed Midriff + Heterochromia)
+
+Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-dives/chibi-qversion-playbook.md`](./deep-dives/chibi-qversion-playbook.md):
+
+```json
+{
+  "chibi_reproportion": {
+    "enabled": true,
+    "head_scale": 1.24,
+    "head_width_scale": 1.04,
+    "torso_z_scale": 0.88,
+    "leg_z_scale": 0.82,
+    "arm_len_scale": 0.86,
+    "hand_scale": 1.04
+  },
+  "custom_face_textures": {
+    "heterochromia": {
+      "enabled": true,
+      "left_hex": "#F5B82E",
+      "right_hex": "#E8458B",
+      "saturation": 1.16,
+      "brightness": 1.05
+    }
+  },
+  "fit_overrides": {
+    "outfit_body": {
+      "sleeve_align_mode": "top_surface"
+    }
+  },
+  "modules": [
+    {
+      "name": "outfit_body",
+      "midriff_exposed": true,
+      "skin_strip": {
+        "strip_arms": true,
+        "strip_forearm": false,
+        "strip_neck": true,
+        "strip_bare_legs": true,
+        "strip_midriff": true
+      }
+    },
+    {
+      "name": "tail",
+      "operation": "multiview-to-model",
+      "weight_domain": "tail"
+    }
+  ],
+  "physics_spec": {
+    "sleeve_drape": {
+      "enabled": true,
+      "furisode_mode": true,
+      "bones": 4,
+      "max_drop_m": 0.58,
+      "extend_past_wrist_m": 0.24,
+      "weight_blend": 0.90
+    },
+    "tail": {
+      "enabled": true,
+      "bones": 5
+    }
+  }
+}
+```
+> **Note**: In `heterochromia`, `left_hex` is the **character's anatomical Left Eye** (viewer's right in front view), and `right_hex` is the **character's anatomical Right Eye** (viewer's left in front view). `midriff_exposed: true` automatically skips `seal_skirt_waist_gap` and protects VRoid `Body` belly skin.

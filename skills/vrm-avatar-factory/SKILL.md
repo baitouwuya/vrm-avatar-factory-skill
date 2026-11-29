@@ -2,12 +2,15 @@
 name: vrm-avatar-factory
 description: >-
   End-to-end production pipeline and integrated CLI toolset for turning 2D character
-  art (or existing VRM bases for re-outfitting) into production-grade VRM 1.0 avatars
-  with VRoid base sculpting, Tripo P2/SmartUV/PBR generation, landmark-relative Blender
-  rigging, MToon1 linear exposure & skin parity, VRM 1.0 SpringBone physics, identity
-  skeleton normalization, fresh-import multi-pose QA, and optional Warudo real-time
-  verification. Use this skill whenever creating, re-outfitting, rigging, debugging,
-  or QA-testing a VRM 1.0 anime/stylized avatar.
+  art (anime, doll, or true 3.2-4.5 head Q-version/Chibi, or existing VRM bases for
+  re-outfitting) into production-grade VRM 1.0 avatars with VRoid base sculpting,
+  rest-pose chibi reproportioning, Tripo P2/SmartUV/PBR generation, landmark-relative
+  Blender rigging (including furisode hanging sleeves, curved cat/fox tails, exposed
+  midriff, and heterochromia eyes), MToon1 linear exposure & skin parity, VRM 1.0
+  SpringBone physics, identity skeleton normalization, fresh-import multi-pose +
+  3-Board High-Contrast QA, and optional Warudo real-time verification. Use this skill
+  whenever creating, re-outfitting, rigging, debugging, or QA-testing a VRM 1.0
+  anime, stylized, or Q-version/Chibi avatar.
 ---
 
 # VRM Avatar Factory (Progressive-Disclosure Skill)
@@ -40,8 +43,9 @@ description: >-
 
 ### Route Selection
 - **New Avatar from 2D Art (`full_new`)**: Run `01 → (02A→03A) ∥ 02B ∥ 02C → 03B..04B → 05 → 06..07`.
+- **Q-Version / Chibi Avatar (`< 4.6` heads, furisode sleeves, curved animal tail, exposed midriff, or heterochromia)**: Load [`references/deep-dives/chibi-qversion-playbook.md`](./references/deep-dives/chibi-qversion-playbook.md) right after Stage 0A! Uses `chibi_super_4head` VRoid base + Stage 2 `chibi_reproportion` (warps all 58 Face BlendShapes & bones cleanly down to 3.2–4.0 heads) + `furisode_mode` + modular `tail` + `midriff_exposed` + native `heterochromia`.
 - **Re-Outfit Existing VRM (`reoutfit`)**: Skip `02A` VRoid sculpting; run [`scripts/strip_vrm_outfit.py`](./scripts/strip_vrm_outfit.py) on the source VRM, then `03A → 01 (dress on base views) → 02B/02C → Stage 2 → Stage 3`.
-- **Hot-Iterate Rig / Physics / Material**: Edit ONLY JSON spec (`fit_overrides`, `physics_spec`, `material_stylization`) and re-run **Stage 2 + Stage 3** (~2 min). Never patch the 450 KB `stage2_fit_rig_vrm.py` unless a reproduced traceback proves a real script bug.
+- **Hot-Iterate Rig / Physics / Material**: Edit ONLY JSON spec (`chibi_reproportion`, `fit_overrides`, `physics_spec`, `custom_face_textures`, `material_stylization`) and re-run **Stage 2 + Stage 3** (~2 min). Never patch `stage2_fit_rig_vrm.py` unless a reproduced traceback proves a real script bug.
 
 ---
 
@@ -71,6 +75,7 @@ description: >-
 | **Deep-Dive** · Long curved ahoge stiff/truncated, or hair floating on invisible T-Pose sleeve shelf | [`references/deep-dives/ahoge-and-ghost-sleeve.md`](./references/deep-dives/ahoge-and-ghost-sleeve.md) |
 | **Deep-Dive** · Wide A-line skirt crumpling on legs or failing 75° high-knee test | [`references/deep-dives/aline-skirt-and-high-knee.md`](./references/deep-dives/aline-skirt-and-high-knee.md) |
 | **Deep-Dive** · Lowered-arm hair skewering, hijacked tendrils, collarbone/navel holes, static pendants, or 3-Board High-Contrast QA | [`references/deep-dives/high-contrast-qa-and-hair-combing.md`](./references/deep-dives/high-contrast-qa-and-hair-combing.md) |
+| **Deep-Dive** · Q-Version / Chibi (3.2–4.5 heads), furisode hanging sleeves, curved cat/fox tails, exposed midriff, or heterochromia eyes | [`references/deep-dives/chibi-qversion-playbook.md`](./references/deep-dives/chibi-qversion-playbook.md) |
 | **Deep-Dive** · Pipeline taking > 60 min — optimizing concurrency & cutting rework 3× | [`references/deep-dives/oneshot-3x-speedup.md`](./references/deep-dives/oneshot-3x-speedup.md) |
 
 ---

@@ -281,6 +281,271 @@ def base_body(objects):
     return max(meshes, key=lambda obj: len(obj.data.vertices))
 
 
+def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dict) -> dict:
+    """Rest-pose C0/C1-smooth anatomical reproportioning for true 3.2-4.2 head Chibi / Q-version avatars.
+    Applies ONE exact continuous coordinate map W(x, y, z) identically to:
+      - ALL base armature edit-bones (head & tail, preserving unit scale & hierarchy), and
+      - ALL base meshes (Body, Face, Hair, etc.) INCLUDING EVERY Shape Key (Basis + all morph targets)
+    so VRoid native Face BlendShapes (blink, aa/ih/ou/ee/oh, happy) and lookAt eye-tracking stay 100% intact
+    while bridging VRoid Studio's ~4.4-head floor down to exact 3.2-4.0 head chibi proportions!"""
+    cfg = spec.get("chibi_reproportion")
+    if not isinstance(cfg, dict) or not bool(cfg.get("enabled", False)):
+        return {"applied": False}
+
+    head_scale = float(cfg.get("head_scale", 1.24))
+    head_width_scale = float(cfg.get("head_width_scale", 1.04))
+    torso_z_scale = float(cfg.get("torso_z_scale", 0.88))
+    leg_z_scale = float(cfg.get("leg_z_scale", 0.84))
+    arm_len_scale = float(cfg.get("arm_len_scale", 0.86))
+    hand_scale = float(cfg.get("hand_scale", 1.04))
+    body_xy_scale = float(cfg.get("body_xy_scale", 1.00))
+
+    if (
+        abs(head_scale - 1.0) < 1e-4
+        and abs(head_width_scale - 1.0) < 1e-4
+        and abs(torso_z_scale - 1.0) < 1e-4
+        and abs(leg_z_scale - 1.0) < 1e-4
+        and abs(arm_len_scale - 1.0) < 1e-4
+        and abs(hand_scale - 1.0) < 1e-4
+        and abs(body_xy_scale - 1.0) < 1e-4
+    ):
+        return {"applied": False, "reason": "identity_params"}
+
+    base_lo_b, base_hi_b = bounds(base_meshes)
+    sole_z = float(base_lo_b.z)
+    crown_z = float(base_hi_b.z)
+    before_h = max(crown_z - sole_z, 0.1)
+
+    hips_p = landmark(armature, names, "hips")
+    neck_p = landmark(armature, names, "neck")
+    head_p = landmark(armature, names, "head")
+    l_sh = landmark(armature, names, "leftUpperArm")
+    r_sh = landmark(armature, names, "rightUpperArm")
+    l_ha = landmark(armature, names, "leftHand")
+    r_ha = landmark(armature, names, "rightHand")
+
+    hips_z = float(hips_p.z)
+    neck_z = float(neck_p.z)
+    head_z = float(head_p.z)
+    head_y = float(head_p.y)
+    cx = 0.5 * (float(l_sh.x) + float(r_sh.x))
+    sh_x = 0.5 * (abs(float(l_sh.x) - cx) + abs(float(r_sh.x) - cx))
+    wr_x = 0.5 * (abs(float(l_ha.x) - cx) + abs(float(r_ha.x) - cx))
+    arm_z = 0.5 * (float(l_ha.z) + float(r_ha.z))
+    arm_y = 0.5 * (float(l_sh.y) + float(r_sh.y))
+
+    # Neck-to-head blend band sits strictly inside the neck column (below chin!) so 100% of Face/eyes/mouth
+    # receive pure uniform/chibi-width affine scaling with zero jaw shear or eyeball offset.
+    n2h = max(head_z - neck_z, 0.04)
+    w_z0 = neck_z - 0.16 * n2h
+    w_z1 = neck_z + 0.45 * n2h
+
+    z_hips_new = sole_z + (hips_z - sole_z) * leg_z_scale
+    z_neck_new = z_hips_new + (neck_z - hips_z) * torso_z_scale
+    arm_z_new = z_hips_new + (arm_z - hips_z) * torso_z_scale if arm_z >= hips_z else sole_z + (arm_z - sole_z) * leg_z_scale
+
+    before_head_h = max(crown_z - (neck_z + 0.15 * n2h), 0.10)
+    before_ratio = before_h / before_head_h
+
+    def warp_np(pts: np.ndarray) -> np.ndarray:
+        P = np.asarray(pts, dtype=np.float64)
+        x = P[:, 0]
+        y = P[:, 1]
+        z = P[:, 2]
+
+        # 1. Continuous piecewise-linear Z scaling (legs -> torso -> head)
+        z_new = np.where(
+            z <= hips_z,
+            sole_z + (z - sole_z) * leg_z_scale,
+            np.where(
+                z <= neck_z,
+                z_hips_new + (z - hips_z) * torso_z_scale,
+                z_neck_new + (z - neck_z) * head_scale,
+            ),
+        )
+
+        # 2. Smooth C1 head weight (0 on body, 1 on entire chin/face/eyes/skull)
+        th = np.clip((z - w_z0) / max(w_z1 - w_z0, 1e-5), 0.0, 1.0)
+        wh = th * th * (3.0 - 2.0 * th)
+
+        # 3. Body XY + arm shaft compression (keeping hands/fingers plump & undistorted!)
+        dx = x - cx
+        ax = np.abs(dx)
+        sgn = np.where(dx >= 0.0, 1.0, -1.0)
+        arm_band = np.clip(1.0 - np.abs(z - arm_z) / max(0.16 * before_h, 0.14), 0.0, 1.0)
+        arm_band = arm_band * (1.0 - wh)
+
+        # Piecewise arm X map: [0, sh_x] -> body_xy_scale; [sh_x, wr_x] -> arm_len_scale; [wr_x, +inf) -> hand_scale
+        sh_x_new = sh_x * body_xy_scale
+        wr_x_new = sh_x_new + max(wr_x - sh_x, 0.05) * arm_len_scale
+        ax_arm = np.where(
+            ax <= sh_x,
+            ax * body_xy_scale,
+            np.where(
+                ax <= wr_x,
+                sh_x_new + (ax - sh_x) * arm_len_scale,
+                wr_x_new + (ax - wr_x) * hand_scale,
+            ),
+        )
+        x_body = cx + sgn * (ax * body_xy_scale * (1.0 - arm_band) + ax_arm * arm_band)
+        # Optional hand plumpness on Y/Z strictly past wrist
+        hand_t = np.clip((ax - (wr_x - 0.015)) / 0.030, 0.0, 1.0) * arm_band
+        y_body = (y - arm_y) * (body_xy_scale * (1.0 - hand_t) + hand_scale * hand_t) + arm_y
+        z_new = z_new + hand_t * ((z_new - arm_z_new) * (hand_scale - 1.0))
+
+        # 4. Head XY scaling around (cx, head_y) blended smoothly across neck
+        x_head = cx + (x - cx) * (head_scale * head_width_scale)
+        y_head = head_y + (y - head_y) * head_scale
+
+        x_out = x_body * (1.0 - wh) + x_head * wh
+        y_out = y_body * (1.0 - wh) + y_head * wh
+        return np.column_stack((x_out, y_out, z_new))
+
+    # Apply W to every base mesh AND every shape key block (Basis + all Face/Body morph targets!)
+    warped_meshes = []
+    warped_shape_keys = 0
+    for obj in base_meshes:
+        me = obj.data
+        mw = obj.matrix_world
+        mw_inv = mw.inverted()
+        nv = len(me.vertices)
+        if nv == 0:
+            continue
+        if me.shape_keys and me.shape_keys.key_blocks:
+            for kb in me.shape_keys.key_blocks:
+                flat = np.empty(nv * 3, dtype=np.float64)
+                kb.data.foreach_get("co", flat)
+                pts_l = flat.reshape(-1, 3)
+                # Local -> World -> Warp -> Local
+                M = np.array(mw, dtype=np.float64)
+                Mi = np.array(mw_inv, dtype=np.float64)
+                pts_w = pts_l @ M[:3, :3].T + M[:3, 3]
+                pts_w_new = warp_np(pts_w)
+                pts_l_new = pts_w_new @ Mi[:3, :3].T + Mi[:3, 3]
+                kb.data.foreach_set("co", pts_l_new.astype(np.float32).ravel())
+                warped_shape_keys += 1
+            # Keep base mesh vertices synced with Basis
+            basis = me.shape_keys.key_blocks[0]
+            bflat = np.empty(nv * 3, dtype=np.float32)
+            basis.data.foreach_get("co", bflat)
+            me.vertices.foreach_set("co", bflat)
+        else:
+            pts_w = world_coords_np(obj)
+            write_coords_np(obj, warp_np(pts_w))
+        me.update()
+        warped_meshes.append(obj.name)
+
+    # Apply the EXACT same W to every Armature edit-bone head & tail (preserving bone rolls & connections!)
+    bpy.context.view_layer.objects.active = armature
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = armature.data.edit_bones
+    amw = np.array(armature.matrix_world, dtype=np.float64)
+    ami = np.array(armature.matrix_world.inverted(), dtype=np.float64)
+    orig_connect = {b.name: bool(b.use_connect) for b in eb}
+    orig_rolls = {b.name: float(b.roll) for b in eb}
+    bone_names_list = [b.name for b in eb]
+    heads_l = np.array([[b.head.x, b.head.y, b.head.z] for b in eb], dtype=np.float64)
+    tails_l = np.array([[b.tail.x, b.tail.y, b.tail.z] for b in eb], dtype=np.float64)
+    heads_w = heads_l @ amw[:3, :3].T + amw[:3, 3]
+    tails_w = tails_l @ amw[:3, :3].T + amw[:3, 3]
+    heads_w_new = warp_np(heads_w)
+    tails_w_new = warp_np(tails_w)
+    heads_l_new = heads_w_new @ ami[:3, :3].T + ami[:3, 3]
+    tails_l_new = tails_w_new @ ami[:3, :3].T + ami[:3, 3]
+    for b in eb:
+        b.use_connect = False
+    for idx, bname in enumerate(bone_names_list):
+        b = eb[bname]
+        b.head = Vector(heads_l_new[idx].tolist())
+        t_vec = Vector(tails_l_new[idx].tolist())
+        if (t_vec - b.head).length < 1e-4:
+            t_vec = b.head + Vector((0.0, 0.0, 0.005))
+        b.tail = t_vec
+        b.roll = orig_rolls[bname]
+    for bname, was_conn in orig_connect.items():
+        if was_conn and eb[bname].parent is not None:
+            if (eb[bname].head - eb[bname].parent.tail).length < 0.004:
+                eb[bname].use_connect = True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+
+    # Re-ground soles cleanly to Z = 0.000
+    after_lo, after_hi = bounds(base_meshes)
+    z_ground_shift = -float(after_lo.z)
+    if abs(z_ground_shift) > 1e-5:
+        for obj in base_meshes:
+            me = obj.data
+            nv = len(me.vertices)
+            if nv == 0:
+                continue
+            mw = obj.matrix_world
+            mw_inv = mw.inverted()
+            M = np.array(mw, dtype=np.float64)
+            Mi = np.array(mw_inv, dtype=np.float64)
+            if me.shape_keys and me.shape_keys.key_blocks:
+                for kb in me.shape_keys.key_blocks:
+                    flat = np.empty(nv * 3, dtype=np.float64)
+                    kb.data.foreach_get("co", flat)
+                    pts_w = flat.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+                    pts_w[:, 2] += z_ground_shift
+                    pts_l = pts_w @ Mi[:3, :3].T + Mi[:3, 3]
+                    kb.data.foreach_set("co", pts_l.astype(np.float32).ravel())
+                bflat = np.empty(nv * 3, dtype=np.float32)
+                me.shape_keys.key_blocks[0].data.foreach_get("co", bflat)
+                me.vertices.foreach_set("co", bflat)
+            else:
+                pts_w = world_coords_np(obj)
+                pts_w[:, 2] += z_ground_shift
+                write_coords_np(obj, pts_w)
+            me.update()
+        bpy.context.view_layer.objects.active = armature
+        bpy.ops.object.mode_set(mode="EDIT")
+        eb = armature.data.edit_bones
+        dz_local = Vector((ami[:3, 2] * z_ground_shift).tolist())
+        for b in eb:
+            b.use_connect = False
+        for b in eb:
+            b.head = b.head + dz_local
+            b.tail = b.tail + dz_local
+        for bname, was_conn in orig_connect.items():
+            if was_conn and eb[bname].parent is not None and (eb[bname].head - eb[bname].parent.tail).length < 0.004:
+                eb[bname].use_connect = True
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.context.view_layer.update()
+        after_lo, after_hi = bounds(base_meshes)
+
+    after_h = max(float(after_hi.z - after_lo.z), 0.1)
+    neck_p_after = landmark(armature, names, "neck")
+    head_p_after = landmark(armature, names, "head")
+    after_head_h = max(float(after_hi.z) - (float(neck_p_after.z) + 0.15 * max(float(head_p_after.z - neck_p_after.z), 0.04)), 0.10)
+    after_ratio = after_h / after_head_h
+    report = {
+        "applied": True,
+        "params": {
+            "head_scale": head_scale,
+            "head_width_scale": head_width_scale,
+            "torso_z_scale": torso_z_scale,
+            "leg_z_scale": leg_z_scale,
+            "arm_len_scale": arm_len_scale,
+            "hand_scale": hand_scale,
+            "body_xy_scale": body_xy_scale,
+        },
+        "before_height_m": round(before_h, 4),
+        "after_height_m": round(after_h, 4),
+        "before_head_ratio": round(before_ratio, 2),
+        "after_head_ratio": round(after_ratio, 2),
+        "warped_meshes": warped_meshes,
+        "warped_shape_keys": warped_shape_keys,
+        "warped_bones": len(bone_names_list),
+    }
+    log(
+        f"chibi_reproportion: height {before_h:.3f}m -> {after_h:.3f}m, "
+        f"head_ratio {before_ratio:.2f} -> {after_ratio:.2f} "
+        f"(shape_keys={warped_shape_keys}, bones={len(bone_names_list)})"
+    )
+    return report
+
+
 def resolve_module_asset(module: dict, workdir: Path) -> Path | None:
     """Resolve Stage 1 module path, ALWAYS preferring textured PBR output over raw untextured P2."""
     raw = module.get("asset") or module.get("model_file") or module.get("path")
@@ -701,6 +966,7 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
     do_arms = bool(cfg.get("strip_arms", True))
     do_neck = bool(cfg.get("strip_neck", True))
     do_legs = bool(cfg.get("strip_bare_legs", False))
+    do_midriff = bool(cfg.get("strip_midriff", bool(module.get("midriff_exposed", False))))
     protect_bracelets = bool(cfg.get("preserve_wrist_bracelets", True))
     raw_arm_sides = cfg.get("strip_arm_sides")
     arm_sides = {str(s).lower() for s in raw_arm_sides} if raw_arm_sides is not None else {"left", "right"}
@@ -924,6 +1190,29 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
         raw_skin |= leg_keep
         leg_skin_count = int(leg_keep.sum())
 
+    midriff_skin_count = 0
+    if do_midriff:
+        # Exposed belly/midriff band between crop-top hem and miniskirt waistband -> strip Tripo fake belly skin
+        # tightly hugging VRoid torso so seamless native VRoid Body belly & navel show through cleanly!
+        m_cfg = module.get("midriff_exposed") if isinstance(module.get("midriff_exposed"), dict) else {}
+        mid_z_lo = float(cfg.get("midriff_z_lo_m", m_cfg.get("z_lo_m", hips_p.z + 0.03 * torso_len)))
+        mid_z_hi = float(cfg.get("midriff_z_hi_m", m_cfg.get("z_hi_m", chest_p.z - 0.05 * torso_len)))
+        mid_max_x = float(cfg.get("midriff_max_x_m", m_cfg.get("max_x_m", sh_x + 0.015 * h_scale)))
+        mid_d_max = float(cfg.get("midriff_d_max_m", 0.016 * h_scale))
+        mid_s_max = float(cfg.get("midriff_s_max_m", 0.012 * h_scale))
+        is_dark_mid = vcol.max(axis=1) < 0.44
+        mid_cand = (
+            (P[:, 2] >= mid_z_lo)
+            & (P[:, 2] <= mid_z_hi)
+            & (xa <= mid_max_x)
+            & (d_body < mid_d_max)
+            & (s_dist < mid_s_max)
+            & (~is_dark_mid)
+            & color_ok
+        )
+        raw_skin |= mid_cand
+        midriff_skin_count = int(mid_cand.sum())
+
     # Connected-island integrity filter on full raw_skin (drop tiny isolated cloth specks < 16 verts)
     parent = np.arange(N)
 
@@ -1111,6 +1400,8 @@ def seal_skirt_waist_gap(obj, armature, names, module: dict) -> dict:
     corset/bodice V-notch by extruding the skirt top-boundary loop smoothly upward (+2.8..3.0 cm)
     and slightly inward (4.5 mm) so it tucks cleanly inside the corset with matching skirt UVs
     and guaranteed outward-facing (Blue) normals."""
+    if bool(module.get("midriff_exposed", False)):
+        return {"sealed_edges": 0, "added_faces": 0, "skipped": True, "reason": "midriff_exposed"}
     raw_cfg = module.get("seal_skirt_waist_gap", False)
     if not raw_cfg:
         return {"sealed_edges": 0, "added_faces": 0, "skipped": True}
@@ -3882,6 +4173,7 @@ def hide_and_sink_base_surface(
     neck_keep_below_m=0.042,
     neck_keep_radius_m=None,
     occlude_full_torso=False,
+    midriff_exposed=False,
     preserve_hidden_base=True,
 ):
     """Surface-based base body occlusion + geodesic cuff-ring sinking.
@@ -4138,6 +4430,26 @@ def hide_and_sink_base_surface(
         # Apply neck_keep visibility seal AFTER occlude_full_torso so collarbone/trapezius inside the open collar NEVER get hidden!
         if neck_keep.any():
             deep &= ~neck_keep
+        # Exposed Midriff / Belly Visibility Seal: protect VRoid Body waist/belly/navel skin between crop top & miniskirt!
+        midriff_keep = np.zeros(nv, dtype=bool)
+        if bool(midriff_exposed) and ("body" in low_name):
+            m_cfg = midriff_exposed if isinstance(midriff_exposed, dict) else {}
+            torso_span_occ = max(neck_z - hips_z, 0.22 * h_scale)
+            mid_z_lo = float(m_cfg.get("z_lo_m", hips_z + 0.02 * torso_span_occ))
+            mid_z_hi = float(m_cfg.get("z_hi_m", hips_z + 0.44 * torso_span_occ))
+            mid_max_x = float(m_cfg.get("max_x_m", sh_x + 0.020 * h_scale))
+            for i in range(nv):
+                w = pos[i]
+                if mid_z_lo <= w.z <= mid_z_hi and abs(w.x - cx) <= mid_max_x:
+                    # Protect belly/waist vertices not directly underneath close opaque cloth (< 1.6 cm)
+                    n_i = nrm[i]
+                    hit_close = tree.ray_cast(w + n_i * 0.0005, n_i, 0.016) if tree is not None else (None,)
+                    if hit_close[0] is None:
+                        midriff_keep[i] = True
+                        covered[i] = False
+                        poke_sink[i] = 0.0
+            if midriff_keep.any():
+                deep &= ~midriff_keep
         if full_tights:
             deep |= np.array([p.z < hips_z - 0.025 for p in pos], dtype=bool)
         if sleeve_sides:
@@ -4417,8 +4729,11 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
 
     wcfg = dict(weight_cfg or {})
     arm_x_ratio = float(wcfg.get("arm_domain_x_ratio", 0.96))
+    furisode_arm = bool(wcfg.get("furisode_mode", False))
     arm_z_above = float(wcfg.get("arm_domain_z_above_m", 0.12 * h_scale))
     arm_z_below = float(wcfg.get("arm_domain_z_below_m", 0.12 * h_scale))
+    furisode_z_below = float(wcfg.get("furisode_z_below_m", 0.58 * h_scale))
+    furisode_x_min = float(wcfg.get("furisode_x_min_m", sh_half_w + 0.16 * arm_len))
     arm_strict_outboard = float(wcfg.get("arm_strict_outboard_m", 0.105 * arm_len))
     if "hem_drop_below_uleg_m" in wcfg:
         hem_drop_below_uleg = float(wcfg["hem_drop_below_uleg_m"])
@@ -4542,7 +4857,13 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
         in_back_hood = isolate_back_hood and (q.y > arm_y + hood_y_offset) and (ax < sh_x + hood_x_margin) and (q.z > hood_min_z)
 
         # Arm domain: strictly near arm height (arm_z - arm_z_below .. arm_z + arm_z_above) so flared skirts NEVER catch arm weights!
-        if (not in_back_hood) and ((q - hand_pt).length < 0.13 * h_scale or (ax > sh_x * arm_x_ratio and (arm_z - arm_z_below) < q.z < (arm_z + arm_z_above))):
+        # In furisode_mode, outboard hanging sleeve panels (ax > furisode_x_min, non-skirt) extend down to arm_z - furisode_z_below.
+        in_furisode_tail = furisode_arm and (ax > furisode_x_min) and (arm_z - furisode_z_below) < q.z <= (arm_z - arm_z_below)
+        if (not in_back_hood) and (
+            (q - hand_pt).length < 0.13 * h_scale
+            or (ax > sh_x * arm_x_ratio and (arm_z - arm_z_below) < q.z < (arm_z + arm_z_above))
+            or in_furisode_tail
+        ):
             dom = "arm_L" if is_left else "arm_R"
             tris, tree = dom_bvh[dom]
             loc, _, fi, _ = tree.find_nearest(q)
@@ -5942,7 +6263,8 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     p_root = np.median(tpts[d_anchor <= root_cut + 0.025 * h_scale], axis=0)
                     d_root = np.linalg.norm(tpts - p_root[None, :], axis=1)
                     d_max = max(float(np.percentile(d_root, 96)), 0.12 * h_scale)
-                    n_t_bones = int(tail_cfg.get("bones", 4))
+                    default_t_bones = 5 if t_span > 0.34 * h_scale else 4
+                    n_t_bones = int(tail_cfg.get("bones", default_t_bones))
                     fracs = np.linspace(0.04, 0.94, n_t_bones + 1)
                     pts = []
                     for fr in fracs:
@@ -6153,7 +6475,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         },
                     )
 
-        # 8. Oversized Baggy Sleeve Underside Drape (segment-locked to UpperArm & LowerArm so elbow/shoulder stay crisp!)
+        # 8. Oversized Baggy Sleeve Underside Drape & Furisode Hanging Sleeve Tails
         sd_cfg = physics.get("sleeve_drape", {})
         if sd_cfg.get("enabled", False) and outfit:
             opts = np.vstack([world_coords_np(o) for o in outfit])
@@ -6169,8 +6491,12 @@ def make_secondary_chains(armature, names, module_objects, spec):
             sh_x_sd = 0.5 * (abs(l_sh_p.x - cx_sd) + abs(r_sh_p.x - cx_sd))
             el_x_sd = 0.5 * (abs(l_el_p.x - cx_sd) + abs(r_el_p.x - cx_sd))
             wr_x_sd = 0.5 * (abs(l_ha_p.x - cx_sd) + abs(r_ha_p.x - cx_sd))
-            z_start_drop = float(sd_cfg.get("z_start_drop_m", 0.025 * h_scale))
-            sd_blend = float(sd_cfg.get("weight_blend", 0.50))
+            furisode = bool(sd_cfg.get("furisode_mode", False))
+            z_start_drop = float(sd_cfg.get("z_start_drop_m", (0.032 if furisode else 0.025) * h_scale))
+            max_drop = float(sd_cfg.get("max_drop_m", (0.58 if furisode else 0.19) * h_scale))
+            n_sd_bones = max(2, int(sd_cfg.get("bones", 4 if furisode else 2)))
+            sd_blend = float(sd_cfg.get("weight_blend", 0.90 if furisode else 0.50))
+            ext_past_wr = float(sd_cfg.get("extend_past_wrist_m", 0.24 * h_scale))
             for side, sign, ua_key, la_key in (
                 ("L", left_sign, "leftUpperArm", "leftLowerArm"),
                 ("R", -left_sign, "rightUpperArm", "rightLowerArm"),
@@ -6178,26 +6504,39 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 sx_all = (opts[:, 0] - cx_sd) * sign
                 segs = [
                     ("SleeveUpper", ua_key, sh_x_sd + 0.13 * arm_len, el_x_sd - 0.012 * h_scale),
-                    ("SleeveForearm", la_key, el_x_sd + 0.012 * h_scale, wr_x_sd - 0.022 * h_scale),
+                    ("SleeveForearm", la_key, el_x_sd + 0.012 * h_scale, wr_x_sd + (0.015 * h_scale if furisode else -0.022 * h_scale)),
                 ]
+                if furisode:
+                    segs.append(("SleeveOuter", la_key, wr_x_sd + 0.015 * h_scale, wr_x_sd + ext_past_wr))
                 for seg_name, p_key, x0, x1 in segs:
                     if x1 - x0 < 0.04 * h_scale:
                         continue
-                    sm = (sx_all >= x0) & (sx_all <= x1) & (opts[:, 2] < arm_z_sd - z_start_drop) & (opts[:, 2] > arm_z_sd - 0.19 * h_scale)
+                    sm = (sx_all >= x0) & (sx_all <= x1) & (opts[:, 2] < arm_z_sd - z_start_drop) & (opts[:, 2] > arm_z_sd - max_drop)
                     sp = opts[sm]
                     if len(sp) < 25:
                         continue
-                    x_mid = float(cx_sd + sign * 0.5 * (x0 + x1))
-                    y_mid = float(np.median(sp[:, 1]))
-                    z_bot = float(np.percentile(sp[:, 2], 6))
+                    z_bot = float(np.percentile(sp[:, 2], 4 if furisode else 6))
                     z_top = arm_z_sd - z_start_drop
-                    if z_top - z_bot < 0.035 * h_scale:
+                    if z_top - z_bot < (0.050 if furisode else 0.035) * h_scale:
                         continue
-                    pts = [
-                        (x_mid, y_mid, z_top),
-                        (x_mid, y_mid, 0.5 * (z_top + z_bot)),
-                        (x_mid, y_mid, z_bot),
-                    ]
+                    if furisode:
+                        z_levels = np.linspace(z_top, z_bot, n_sd_bones + 1)
+                        dz_band = max((z_top - z_bot) / max(n_sd_bones, 2), 0.025 * h_scale)
+                        pts = []
+                        for zl in z_levels:
+                            sl = sp[np.abs(sp[:, 2] - zl) <= dz_band * 0.65]
+                            if len(sl) >= 6:
+                                pts.append((float(np.median(sl[:, 0])), float(np.median(sl[:, 1])), float(zl)))
+                            else:
+                                pts.append((float(np.median(sp[:, 0])), float(np.median(sp[:, 1])), float(zl)))
+                    else:
+                        x_mid = float(cx_sd + sign * 0.5 * (x0 + x1))
+                        y_mid = float(np.median(sp[:, 1]))
+                        pts = [
+                            (x_mid, y_mid, z_top),
+                            (x_mid, y_mid, 0.5 * (z_top + z_bot)),
+                            (x_mid, y_mid, z_bot),
+                        ]
                     chain(
                         f"{seg_name}_{side}",
                         pts,
@@ -6212,6 +6551,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                             "z_start_drop": z_start_drop,
                             "z_bot": z_bot,
                             "max_blend": sd_blend,
+                            "furisode_mode": furisode,
                         },
                     )
 
@@ -6600,7 +6940,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
     back_bow_chains = [c for c in chains if c["label"].startswith("BackBow_")]
     back_hood_chains = [c for c in chains if c["label"] == "BackHood"]
     hoodie_hem_chains = [c for c in chains if c["label"].startswith("HoodieHem_")]
-    sleeve_drape_chains = [c for c in chains if c["label"].startswith("SleeveUpper_") or c["label"].startswith("SleeveForearm_")]
+    sleeve_drape_chains = [c for c in chains if c["label"].startswith("SleeveUpper_") or c["label"].startswith("SleeveForearm_") or c["label"].startswith("SleeveOuter_")]
     drawstring_chains = [c for c in chains if c["label"].startswith("Drawstring_")]
     pendant_chains = [c for c in chains if c["label"].startswith("Pendant_")]
 
@@ -7153,22 +7493,31 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 z_drop = float(sm["z_start_drop"])
                 z_bot = float(sm["z_bot"])
                 sd_blend = float(sm.get("max_blend", 0.50))
+                is_furisode = bool(sm.get("furisode_mode", False))
                 z_span = max((arm_z_s - z_drop) - z_bot, 0.04)
                 x_span = max(x1 - x0, 0.04)
                 pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
-                sigma = 0.065
+                sigma = 0.075 if is_furisode else 0.065
                 for vi, w_arr in enumerate(pts_w):
                     sx = (float(w_arr[0]) - cx_s) * sign
                     if sx < x0 or sx > x1:
                         continue
                     wz = float(w_arr[2])
-                    if wz >= arm_z_s - z_drop or wz < z_bot - 0.025:
+                    if wz >= arm_z_s - z_drop or wz < z_bot - (0.045 if is_furisode else 0.025):
                         continue
-                    # Smooth window fading to 0 at segment ends (shoulder/elbow/wrist) & top of arm!
-                    u_x = (sx - x0) / x_span
-                    t_x = math.sin(math.pi * max(0.0, min(1.0, u_x))) ** 0.85
-                    t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / (z_span * 0.72)))
-                    blend_f = t_x * (t_z ** 1.2) * sd_blend
+                    if is_furisode:
+                        # Smooth vertical ramp into silky hanging furisode tail (no tight X-edge pinch!)
+                        t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / max(0.075 * max(z_span / 0.35, 0.6), 0.055)))
+                        u_x = (sx - x0) / x_span
+                        t_x = min(1.0, u_x / 0.14) * min(1.0, (1.0 - u_x) / 0.14) if u_x < 0.14 or u_x > 0.86 else 1.0
+                        t_x = max(t_x, 0.35)
+                        blend_f = t_x * (t_z ** 1.15) * sd_blend
+                    else:
+                        # Smooth window fading to 0 at segment ends (shoulder/elbow/wrist) & top of arm!
+                        u_x = (sx - x0) / x_span
+                        t_x = math.sin(math.pi * max(0.0, min(1.0, u_x))) ** 0.85
+                        t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / (z_span * 0.72)))
+                        blend_f = t_x * (t_z ** 1.2) * sd_blend
                     if blend_f <= 0.02:
                         continue
                     w = Vector(w_arr)
@@ -9589,13 +9938,69 @@ def apply_material_stylization(
     return report
 
 
-def apply_custom_face_textures(base_meshes: list, spec: dict) -> dict:
+def _parse_rgb_01(val) -> tuple[float, float, float] | None:
+    """Parse '#RRGGBB' hex string or [r, g, b] (0..1 or 0..255) into linear-safe sRGB float tuple [0..1]."""
+    if isinstance(val, str):
+        s = val.strip().lstrip("#")
+        if len(s) == 6:
+            return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
+        return None
+    if isinstance(val, (list, tuple)) and len(val) >= 3:
+        arr = [float(val[0]), float(val[1]), float(val[2])]
+        if max(arr) > 1.0:
+            arr = [c / 255.0 for c in arr]
+        return (max(0.0, min(1.0, arr[0])), max(0.0, min(1.0, arr[1])), max(0.0, min(1.0, arr[2])))
+    return None
+
+
+def _recolor_iris_half_np(rgba: np.ndarray, target_rgb: tuple[float, float, float], sat_boost: float = 1.12, val_boost: float = 1.04) -> np.ndarray:
+    """Luminance-preserving hue/chroma transfer for one half of VRoid EyeIris texture.
+    Preserves dark pupils, soft gradients, and crisp white specular highlights cleanly!"""
+    out = rgba.copy()
+    r = out[:, :, 0]
+    g = out[:, :, 1]
+    b = out[:, :, 2]
+    a = out[:, :, 3]
+    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    chroma = cmax - cmin
+
+    tr, tg, tb = target_rgb
+    t_luma = max(0.2126 * tr + 0.7152 * tg + 0.0722 * tb, 0.08)
+    # Normalize target tint to unit-ish brightness so source iris luminance drives shading/pupil/highlights
+    nr, ng, nb = tr / t_luma, tg / t_luma, tb / t_luma
+    # Protect pure white highlights (high luma + low chroma) and pitch-black pupils (very low luma)
+    highlight_keep = np.clip((luma - 0.84) / 0.14, 0.0, 1.0) * np.clip(1.0 - chroma / 0.20, 0.0, 1.0)
+    pupil_keep = np.clip((0.12 - luma) / 0.10, 0.0, 1.0)
+    tint_mask = (1.0 - highlight_keep) * (1.0 - 0.55 * pupil_keep) * (a > 0.02)
+
+    tinted_r = np.clip(luma * nr * val_boost, 0.0, 1.0)
+    tinted_g = np.clip(luma * ng * val_boost, 0.0, 1.0)
+    tinted_b = np.clip(luma * nb * val_boost, 0.0, 1.0)
+    if abs(sat_boost - 1.0) > 1e-3:
+        tl = 0.2126 * tinted_r + 0.7152 * tinted_g + 0.0722 * tinted_b
+        tinted_r = np.clip(tl + (tinted_r - tl) * sat_boost, 0.0, 1.0)
+        tinted_g = np.clip(tl + (tinted_g - tl) * sat_boost, 0.0, 1.0)
+        tinted_b = np.clip(tl + (tinted_b - tl) * sat_boost, 0.0, 1.0)
+
+    out[:, :, 0] = r * (1.0 - tint_mask) + tinted_r * tint_mask
+    out[:, :, 1] = g * (1.0 - tint_mask) + tinted_g * tint_mask
+    out[:, :, 2] = b * (1.0 - tint_mask) + tinted_b * tint_mask
+    return out
+
+
+def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, names: dict | None = None) -> dict:
     """Replace VRoid Face material textures (EyeIris, FaceEyeline, EyeHighlight, FaceBrow, etc.)
-    with custom UV-locked RGBA PNGs while preserving native VRM 1.0 MToon1 shaders and BlendShapes."""
+    with custom UV-locked RGBA PNGs, and optionally apply declarative anatomical Left/Right heterochromia
+    directly on VRoid's native EyeIris UV halves while preserving MToon1 shaders, BlendShapes & lookAt."""
     cfg = spec.get("custom_face_textures")
     if not isinstance(cfg, dict) or not cfg:
         return {"applied": False}
     replaced = []
+    hetero_report = None
+
+    # 1. File-based custom texture overrides (skip reserved 'heterochromia' dict key)
     for obj in base_meshes:
         if obj.type != "MESH" or "face" not in obj.name.lower():
             continue
@@ -9603,6 +10008,8 @@ def apply_custom_face_textures(base_meshes: list, spec: dict) -> dict:
             if mat is None:
                 continue
             for token, raw_path in cfg.items():
+                if token.lower() == "heterochromia" or not isinstance(raw_path, str):
+                    continue
                 if not raw_path or token.lower() not in mat.name.lower():
                     continue
                 img_path = Path(raw_path)
@@ -9635,7 +10042,100 @@ def apply_custom_face_textures(base_meshes: list, spec: dict) -> dict:
                     mat["stage2_preserve_mtoon1"] = True
                 replaced.append({"material": mat.name, "token": token, "file": str(img_path)})
                 log(f"custom face texture [{token}] -> {mat.name} ({img_path.name})")
-    return {"applied": bool(replaced), "replaced": replaced}
+
+    # 2. Native Heterochromia (anatomical Left Eye vs Right Eye tint on VRoid EyeIris U<0.5 / U>=0.5 halves)
+    hcfg = cfg.get("heterochromia")
+    if isinstance(hcfg, dict) and bool(hcfg.get("enabled", False)):
+        left_rgb = _parse_rgb_01(hcfg.get("left_hex") or hcfg.get("left_rgb"))
+        right_rgb = _parse_rgb_01(hcfg.get("right_hex") or hcfg.get("right_rgb"))
+        sat_boost = float(hcfg.get("saturation", 1.15))
+        val_boost = float(hcfg.get("brightness", 1.05))
+        # Determine anatomical left sign (+1 or -1 in world X) from armature bones
+        left_sign = 1.0
+        cx_face = 0.0
+        if armature is not None and names and "leftUpperArm" in names and "rightUpperArm" in names:
+            lu = landmark(armature, names, "leftUpperArm")
+            ru = landmark(armature, names, "rightUpperArm")
+            cx_face = 0.5 * (float(lu.x) + float(ru.x))
+            left_sign = 1.0 if float(lu.x) >= float(ru.x) else -1.0
+
+        for obj in base_meshes:
+            if obj.type != "MESH" or "face" not in obj.name.lower():
+                continue
+            me = obj.data
+            uv_layer = me.uv_layers.active
+            pts_w = world_coords_np(obj)
+            for mi, mat in enumerate(me.materials):
+                if mat is None or "iris" not in mat.name.lower():
+                    continue
+                m1 = mat.vrm_addon_extension.mtoon1
+                src_img = None
+                if m1 and m1.enabled and m1.pbr_metallic_roughness.base_color_texture.index.source is not None:
+                    src_img = m1.pbr_metallic_roughness.base_color_texture.index.source
+                if src_img is None:
+                    continue
+                # Inspect EyeIris polygons to verify which UV half (u<0.5 vs u>=0.5) belongs to anatomical Left Eye
+                u_low_xs, u_hi_xs = [], []
+                if uv_layer is not None:
+                    uv_data = uv_layer.data
+                    for poly in me.polygons:
+                        if poly.material_index != mi:
+                            continue
+                        us = [float(uv_data[li].uv.x) for li in poly.loop_indices]
+                        xs = [float(pts_w[me.loops[li].vertex_index, 0]) for li in poly.loop_indices]
+                        mean_u = sum(us) / max(len(us), 1)
+                        mean_x = sum(xs) / max(len(xs), 1)
+                        if mean_u < 0.5:
+                            u_low_xs.append(mean_x)
+                        else:
+                            u_hi_xs.append(mean_x)
+                # Default VRoid convention if UV split is verified by vertex X coordinates
+                u_low_is_left = True
+                if u_low_xs and u_hi_xs:
+                    u_low_side = (float(np.mean(u_low_xs)) - cx_face) * left_sign
+                    u_hi_side = (float(np.mean(u_hi_xs)) - cx_face) * left_sign
+                    u_low_is_left = u_low_side > u_hi_side
+
+                w_img, h_img = src_img.size[0], src_img.size[1]
+                if w_img < 4 or h_img < 4:
+                    continue
+                arr = np.array(src_img.pixels[:], dtype=np.float32).reshape(h_img, w_img, 4)
+                mid_x = w_img // 2
+                left_slice = (slice(None), slice(0, mid_x)) if u_low_is_left else (slice(None), slice(mid_x, w_img))
+                right_slice = (slice(None), slice(mid_x, w_img)) if u_low_is_left else (slice(None), slice(0, mid_x))
+                if left_rgb is not None:
+                    arr[left_slice] = _recolor_iris_half_np(arr[left_slice], left_rgb, sat_boost=sat_boost, val_boost=val_boost)
+                if right_rgb is not None:
+                    arr[right_slice] = _recolor_iris_half_np(arr[right_slice], right_rgb, sat_boost=sat_boost, val_boost=val_boost)
+
+                het_img = bpy.data.images.new(f"Heterochromia_{mat.name}", width=w_img, height=h_img, alpha=True)
+                try:
+                    het_img.colorspace_settings.name = "sRGB"
+                except Exception:
+                    pass
+                het_img.pixels.foreach_set(arr.ravel().tolist())
+                het_img.pack()
+                if m1 and m1.enabled:
+                    m1.pbr_metallic_roughness.base_color_texture.index.source = het_img
+                    m1.pbr_metallic_roughness.base_color_factor = (1.0, 1.0, 1.0, 1.0)
+                    ext = m1.extensions.vrmc_materials_mtoon
+                    ext.shade_multiply_texture.index.source = het_img
+                    m1.alpha_mode = "BLEND"
+                    ext.shade_color_factor = (0.88, 0.88, 0.94)
+                    ext.shading_shift_factor = 0.25
+                    ext.gi_equalization_factor = 0.75
+                    mat["stage2_preserve_mtoon1"] = True
+                hetero_report = {
+                    "applied": True,
+                    "material": mat.name,
+                    "u_low_is_anatomical_left": bool(u_low_is_left),
+                    "left_rgb": [round(c, 3) for c in left_rgb] if left_rgb else None,
+                    "right_rgb": [round(c, 3) for c in right_rgb] if right_rgb else None,
+                }
+                log(f"heterochromia iris applied -> {mat.name} (u_low_is_left={u_low_is_left})")
+                break
+
+    return {"applied": bool(replaced) or bool(hetero_report), "replaced": replaced, "heterochromia": hetero_report}
 
 
 def apply_vrm_expressions_and_lookat(armature, base_meshes: list, spec: dict) -> dict:
@@ -10083,6 +10583,9 @@ def main():
         if m.type == "NODES" and "outline" in m.name.lower():
             m.show_render = m.show_viewport = False
 
+    # Optional Chibi / Q-version Rest-Pose Reproportioning (runs BEFORE landmarks, weight source & module fitting!)
+    chibi_report = apply_chibi_reproportion(armature, base_meshes, names, spec)
+
     base_lo, base_hi = bounds(base_meshes)
     neck_p = landmark(armature, names, "neck")
     head_p = landmark(armature, names, "head")
@@ -10093,7 +10596,7 @@ def main():
     # Build weight source BEFORE occluding/deleting deep base faces so outfit transfer uses full VRoid surface!
     src_weight_cache = build_body_weight_source(body, armature, names)
     module_objects: dict[str, list] = {}
-    module_reports = {}
+    module_reports = {"chibi_reproportion": chibi_report}
     log(f"base ready in {time.perf_counter() - t0:.1f}s")
 
     # Ensure outfit_body is fitted first so collar_z & rear_bodice_y are measured from the actual fitted outfit
@@ -10207,6 +10710,23 @@ def main():
                         rear_y = float(np.percentile(torso[:, 1], 94))
                 src_piv = np.array([0.5 * (lo[0] + hi[0]), lo[1], 0.5 * (lo[2] + hi[2])])
                 tgt_piv = np.array([chest_p.x, rear_y - 0.006, shoulder_z - 0.040])
+            elif name == "tail":
+                # Measure actual rear skirt/hips surface from fitted outfit_body so cat/fox/animal tails attach flush!
+                rear_y_t = hips_p.y + 0.085
+                if outfit_pts_cache is not None and len(outfit_pts_cache):
+                    hip_sl = outfit_pts_cache[
+                        (np.abs(outfit_pts_cache[:, 0] - hips_p.x) < 0.08)
+                        & (outfit_pts_cache[:, 2] > hips_p.z - 0.10)
+                        & (outfit_pts_cache[:, 2] < hips_p.z + 0.06)
+                    ]
+                    if len(hip_sl) > 15:
+                        rear_y_t = float(np.percentile(hip_sl[:, 1], 92))
+                # Anchor the frontmost root of the tail (lo[1], upper-root Z) flush onto rear hips/skirt
+                root_pts = P[P[:, 1] <= lo[1] + 0.18 * (hi[1] - lo[1])]
+                root_x = float(np.median(root_pts[:, 0])) if len(root_pts) >= 4 else 0.5 * (lo[0] + hi[0])
+                root_z = float(np.median(root_pts[:, 2])) if len(root_pts) >= 4 else (lo[2] + 0.65 * (hi[2] - lo[2]))
+                src_piv = np.array([root_x, lo[1], root_z])
+                tgt_piv = np.array([hips_p.x, rear_y_t - 0.014, hips_p.z - 0.025])
             else:
                 src_piv = 0.5 * (lo + hi)
                 anchor = str(module.get("anchor", "hips"))
@@ -10235,9 +10755,14 @@ def main():
             }
             strip_stats = {"stripped_faces": 0, "skipped": True}
 
-        domain = module.get("weight_domain", "body" if name == "outfit_body" else ("head" if name == "hood_mask" else ("wings" if name == "wings" else "auto")))
+        domain = module.get(
+            "weight_domain",
+            "body" if name == "outfit_body" else ("head" if name == "hood_mask" else ("wings" if name == "wings" else ("tail" if name == "tail" else "auto"))),
+        )
         weight_cfg = dict(module.get("weight_tuning") or {})
         weight_cfg.update(fit.get("weight_tuning") or {})
+        if name == "outfit_body" and bool((spec.get("physics_spec") or {}).get("sleeve_drape", {}).get("furisode_mode", False)):
+            weight_cfg.setdefault("furisode_mode", True)
         weight_stats = transfer_weights(obj, body, armature, names, domain, src_weight_cache, weight_cfg=weight_cfg)
         m_lo, m_hi = bounds([obj])
         module_reports[name] = {
@@ -10335,6 +10860,18 @@ def main():
     skin_strip_occ = outfit_cfg_occ.get("skin_strip") or {}
     full_sleeves = not bool(skin_strip_occ.get("strip_forearm", True))
     full_tights = not bool(skin_strip_occ.get("strip_bare_legs", False))
+    raw_occlude_hands = fit_ovr.get("occlude_hand_sides")
+    effective_occlude_hands = list(raw_occlude_hands) if raw_occlude_hands else None
+    if effective_occlude_hands and bool(outfit_cfg_occ.get("strip_skin", True)) and bool(skin_strip_occ.get("strip_arms", True)):
+        stripped_arm_sides = {str(s).lower() for s in (skin_strip_occ.get("strip_arm_sides") or ["left", "right"])}
+        blocked_sides = [s for s in effective_occlude_hands if str(s).lower() in stripped_arm_sides]
+        if blocked_sides:
+            effective_occlude_hands = [s for s in effective_occlude_hands if str(s).lower() not in stripped_arm_sides]
+            log(
+                f"GUARDRAIL: ignored conflicting fit_overrides.occlude_hand_sides={blocked_sides} because "
+                f"outfit_body.skin_strip.strip_arms=True already stripped generated hands on {sorted(stripped_arm_sides)} "
+                f"(occluding base hands too would leave the avatar handless!)"
+            )
     main_anat = anatomy_metrics(armature, names, body)
     module_reports["base_occlusion"] = hide_and_sink_base_surface(
         base_meshes,
@@ -10347,12 +10884,13 @@ def main():
         full_sleeves=full_sleeves,
         full_tights=full_tights,
         full_sleeve_sides=fit_ovr.get("full_sleeve_sides"),
-        occlude_hand_sides=fit_ovr.get("occlude_hand_sides"),
+        occlude_hand_sides=effective_occlude_hands,
         gloved_hand_sides=fit_ovr.get("gloved_hand_sides"),
         translucent_sleeves=fit_ovr.get("translucent_sleeves"),
         neck_keep_below_m=float(fit_ovr["neck_keep_below_m"]) if "neck_keep_below_m" in fit_ovr else (0.56 * main_anat["neck_to_head"]),
         neck_keep_radius_m=float(fit_ovr["neck_keep_radius_m"]) if "neck_keep_radius_m" in fit_ovr else None,
         occlude_full_torso=bool(fit_ovr.get("occlude_full_torso", False)),
+        midriff_exposed=outfit_cfg_occ.get("midriff_exposed", fit_ovr.get("midriff_exposed", False)),
         preserve_hidden_base=bool(fit_ovr.get("preserve_hidden_base", True)),
     )
 
@@ -10780,14 +11318,26 @@ def main():
             physics_cfg.setdefault("hit_radius", 0.014)
             # Use Hips/Thighs only (never giant Hands/Forearms spheres that cave in a solid pullover hem!)
             groups = [collider_groups[g] for g in ("Hips", "Thighs") if g in collider_groups]
-        elif label.startswith("SleeveUpper") or label.startswith("SleeveForearm"):
+        elif label.startswith("SleeveUpper") or label.startswith("SleeveForearm") or label.startswith("SleeveOuter"):
             physics_cfg = dict(physics.get("sleeve_drape", {}))
-            physics_cfg.setdefault("stiffness", 0.64)
-            physics_cfg.setdefault("drag", 0.48)
-            physics_cfg.setdefault("gravity_power", 0.14)
-            physics_cfg.setdefault("hit_radius", 0.012)
-            # Keep sleeves free of oversized Chest/Hips spheres so arms resting at sides never get pushed outward!
-            groups = []
+            if bool(physics_cfg.get("furisode_mode", False)):
+                physics_cfg.setdefault("stiffness", 0.26)
+                physics_cfg.setdefault("stiffness_tip", 0.14)
+                physics_cfg.setdefault("drag", 0.36)
+                physics_cfg.setdefault("gravity_power", 0.45)
+                physics_cfg.setdefault("hit_radius", 0.016)
+                groups = [
+                    collider_groups[g]
+                    for g in ("HairFrontTorsoCore", "HairBackTorsoCore", "HairSkirtCore", "UpperThighs")
+                    if g in collider_groups
+                ]
+            else:
+                physics_cfg.setdefault("stiffness", 0.64)
+                physics_cfg.setdefault("drag", 0.48)
+                physics_cfg.setdefault("gravity_power", 0.14)
+                physics_cfg.setdefault("hit_radius", 0.012)
+                # Keep sleeves free of oversized Chest/Hips spheres so arms resting at sides never get pushed outward!
+                groups = []
         elif label.startswith("Drawstring"):
             physics_cfg = dict(physics.get("drawstrings", {}))
             physics_cfg.setdefault("stiffness", 0.28)
@@ -10811,7 +11361,19 @@ def main():
         else:
             physics_cfg = dict(physics.get("tail", {}))
             wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))
-            groups = [collider_groups[g] for g in ("Hips",) if g in collider_groups]
+            if bool(chain_item.get("scope_meta", {}).get("curved", False)):
+                physics_cfg.setdefault("stiffness", 0.36)
+                physics_cfg.setdefault("stiffness_tip", 0.18)
+                physics_cfg.setdefault("drag", 0.32)
+                physics_cfg.setdefault("gravity_power", 0.18)
+                physics_cfg.setdefault("hit_radius", 0.020)
+                groups = [
+                    collider_groups[g]
+                    for g in ("HairSkirtCore", "UpperThighs", "LowerThighs", "Hips")
+                    if g in collider_groups
+                ]
+            else:
+                groups = [collider_groups[g] for g in ("Hips",) if g in collider_groups]
 
         hit_r = float(physics_cfg.get("hit_radius", 0.008))
         if wants_adaptive:
@@ -10904,7 +11466,7 @@ def main():
         workdir,
         body_bvh=src_weight_cache.get("full_bvh"),
     )
-    face_tex_report = apply_custom_face_textures(base_meshes, spec)
+    face_tex_report = apply_custom_face_textures(base_meshes, spec, armature=armature, names=names)
     # When real VRoid Face is visible (hide_head=False), preserve VRoid's native MToon1 Face/Body alpha & eye shaders!
     norm_targets = (
         [o for objs in module_objects.values() for o in objs]

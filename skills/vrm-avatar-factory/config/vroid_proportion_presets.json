@@ -18,6 +18,30 @@
     "body/WholeBody/022": "脚部大小 (Foot Size)"
   },
   "presets": {
+    "chibi_super_4head": {
+      "description": "True Q-version / Chibi starting base (VRoid native floor ~4.3-4.5 heads, 126 cm). Combine with Stage 2 chibi_reproportion (head_scale 1.18-1.32, leg_z_scale 0.80-0.88) to achieve exact 3.2-4.0 head chibi proportions while keeping 100% native VRoid Face BlendShapes & lookAt!",
+      "height_cm": 126.0,
+      "params": {
+        "domain": "body",
+        "changes": [
+          { "id": "body/WholeBody/003", "value": 1.0 },
+          { "id": "body/WholeBody/004", "value": 0.24 },
+          { "id": "body/WholeBody/006", "value": -0.50 },
+          { "id": "body/WholeBody/007", "value": -18 },
+          { "id": "body/WholeBody/008", "value": -16 },
+          { "id": "body/WholeBody/011", "value": -0.48 },
+          { "id": "body/WholeBody/012", "value": -0.70 },
+          { "id": "body/WholeBody/013", "value": 0.05 },
+          { "id": "body/WholeBody/016", "value": -0.45 },
+          { "id": "body/WholeBody/017", "value": -0.15 },
+          { "id": "body/WholeBody/018", "value": 0.12 },
+          { "id": "body/WholeBody/019", "value": -0.45 },
+          { "id": "body/WholeBody/020", "value": -0.15 },
+          { "id": "body/WholeBody/021", "value": -0.95 },
+          { "id": "body/WholeBody/022", "value": 0.35 }
+        ]
+      }
+    },
     "doll_chibi_5head": {
       "description": "Recommended for cute blind-box / doll bunny designs (4.8-5.2 head ratio, compact legs, larger head/hood).",
       "height_cm": 142.0,

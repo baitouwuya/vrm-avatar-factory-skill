@@ -12,6 +12,24 @@
   "design_description": "Describe ONLY the avatar's hairstyle, wearable outfit, and footwear. Explicitly omit any handheld weapons/books/bags, floating pets, or detached magic VFX.",
   "back_details": "Describe rear hair silhouette, collar/back bodice, waist ribbons/bow, skirt back, and footwear heels.",
   "export_texture_max_px": 2048,
+  "chibi_reproportion": {
+    "enabled": false,
+    "head_scale": 1.24,
+    "head_width_scale": 1.04,
+    "torso_z_scale": 0.88,
+    "leg_z_scale": 0.82,
+    "arm_len_scale": 0.86,
+    "hand_scale": 1.04
+  },
+  "custom_face_textures": {
+    "heterochromia": {
+      "enabled": false,
+      "left_hex": "#F5B82E",
+      "right_hex": "#E8458B",
+      "saturation": 1.15,
+      "brightness": 1.05
+    }
+  },
   "fit_overrides": {
     "hide_base_head": false,
     "base_clearance_m": 0.004,
@@ -101,6 +119,18 @@
       "drag": 0.28,
       "gravity_power": 0.42,
       "hit_radius": 0.010
+    },
+    "sleeve_drape": {
+      "enabled": false,
+      "furisode_mode": false,
+      "bones": 4,
+      "max_drop_m": 0.58,
+      "extend_past_wrist_m": 0.24,
+      "weight_blend": 0.90
+    },
+    "tail": {
+      "enabled": true,
+      "bones": 5
     }
   },
   "modules": [
@@ -114,6 +144,7 @@
       "face_limit": 50000,
       "rotation_deg": [0, 0, -90],
       "cut_interleg_bridges": false,
+      "midriff_exposed": false,
       "subdivide_long_skirt_edges": true,
       "skirt_max_edge_m": 0.044,
       "collar_clamp": {
