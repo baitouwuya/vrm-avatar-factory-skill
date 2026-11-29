@@ -6282,45 +6282,71 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 hi = Vector(hpts.max(axis=0).tolist())
                 hood_h = max(hi.z - lo.z, 0.20)
                 ear_base_frac = float(ear_cfg.get("ear_base_frac", 0.56))
-                # Compute actual VRoid skull top Z so Chibi big heads NEVER put ahoge/ear roots inside the forehead!
-                skull_top_z = float(head.z) + 0.19 * h_scale
+                # Measure actual VRoid Face top Z & half-width so Chibi big heads put ear roots right at the real
+                # ear-to-crown junction (never buried in forehead, never pushed up into the ear tip, never colliding with ahoge!).
+                face_top_z = float(head.z) + 0.19 * h_scale
+                skull_half_x = 0.095 * h_scale
                 for _o_sk in bpy.context.scene.objects:
-                    if _o_sk.type == "MESH" and _o_sk.name.lower() in ("face", "body"):
+                    if _o_sk.type == "MESH" and _o_sk.name.lower() == "face":
                         _sk_pts = world_coords_np(_o_sk)
                         if len(_sk_pts):
-                            skull_top_z = max(skull_top_z, float(_sk_pts[:, 2].max()))
-                ear_base_z = max(lo.z + hood_h * ear_base_frac, skull_top_z - 0.018)
-                # Auto-guard against ear_base_z falling inside the hair crown/scalp (which pulls top-of-head hair with ears!):
-                # The narrow center strip (|x - head.x| < 1.8cm) between the two upright ears tops out at the true hair crown.
-                center_strip = hpts[np.abs(hpts[:, 0] - head.x) < 0.018]
+                            face_top_z = float(_sk_pts[:, 2].max())
+                            skull_half_x = max(0.075, 0.5 * float(_sk_pts[:, 0].max() - _sk_pts[:, 0].min()))
+                ear_x_min = float(ear_cfg.get("x_min_m", max(0.052, 0.42 * skull_half_x)))
+                ear_base_z = max(lo.z + hood_h * ear_base_frac, face_top_z - 0.012)
+                # Auto-guard against ear_base_z falling inside hair crown when NO center ahoge skews center_strip:
+                center_strip = hpts[(np.abs(hpts[:, 0] - head.x) < 0.018) & (hpts[:, 2] < face_top_z + 0.055)]
                 if len(center_strip) >= 10:
-                    crown_valley_z = float(np.percentile(center_strip[:, 2], 98))
+                    crown_valley_z = float(np.percentile(center_strip[:, 2], 92))
                     if crown_valley_z < hi.z - 0.06:
-                        ear_base_z = max(ear_base_z, crown_valley_z + 0.008)
+                        ear_base_z = max(ear_base_z, min(crown_valley_z + 0.004, face_top_z + 0.018))
                 ear_base_z_global = ear_base_z
-                ear_top_z = hi.z - 0.01
+                ear_x_min_global = ear_x_min
+                ear_tube_r = float(ear_cfg.get("tube_radius_m", max(0.062, 0.45 * skull_half_x)))
+                ear_blend_up = float(ear_cfg.get("weight_blend", 0.78))
                 for side, sign in (("L", left_sign), ("R", -left_sign)):
-                    mask = (hpts[:, 2] > ear_base_z) & ((hpts[:, 0] - head.x) * sign > 0.015)
+                    # Strictly outboard of ear_x_min so central ahoge NEVER bends ear bones inward!
+                    mask = (hpts[:, 2] > ear_base_z) & ((hpts[:, 0] - head.x) * sign > ear_x_min)
                     ep = hpts[mask]
                     if len(ep) > 10:
+                        # Measure THIS ear's own tip Z (NEVER global hi.z which may be a taller center ahoge!)
+                        ear_top_z = float(np.percentile(ep[:, 2], 98))
+                        if ear_top_z - ear_base_z < 0.032:
+                            ear_top_z = ear_base_z + 0.055
                         zs = np.linspace(ear_base_z, ear_top_z, 4)
                         pts = []
                         for z_s in zs:
-                            band = ep[np.abs(ep[:, 2] - z_s) < 0.035]
-                            if len(band):
-                                pts.append((float(band[:, 0].mean()), float(band[:, 1].mean()), float(z_s)))
+                            band = ep[np.abs(ep[:, 2] - z_s) < 0.024]
+                            if len(band) >= 4:
+                                pts.append((float(np.median(band[:, 0])), float(np.median(band[:, 1])), float(z_s)))
                             else:
-                                pts.append((head.x + sign * 0.08, 0.5 * (lo.y + hi.y), float(z_s)))
+                                pts.append((float(np.median(ep[:, 0])), float(np.median(ep[:, 1])), float(z_s)))
                     else:
+                        ear_top_z = hi.z - 0.01
                         width = max(hi.x - lo.x, 0.22)
                         y0 = 0.5 * (lo.y + hi.y)
                         pts = [
-                            (head.x + sign * width * 0.22, y0, ear_base_z),
-                            (head.x + sign * width * 0.28, y0, ear_base_z + (ear_top_z - ear_base_z) * 0.35),
-                            (head.x + sign * width * 0.33, y0, ear_base_z + (ear_top_z - ear_base_z) * 0.70),
-                            (head.x + sign * width * 0.31, y0, ear_top_z),
+                            (head.x + sign * width * 0.26, y0, ear_base_z),
+                            (head.x + sign * width * 0.30, y0, ear_base_z + (ear_top_z - ear_base_z) * 0.35),
+                            (head.x + sign * width * 0.34, y0, ear_base_z + (ear_top_z - ear_base_z) * 0.70),
+                            (head.x + sign * width * 0.36, y0, ear_top_z),
                         ]
-                    chain(f"Ear_{side}", pts, "head", ear_mod_name, {"orientation": "upright", "side_sign": sign, "ear_base_z": ear_base_z})
+                    chain(
+                        f"Ear_{side}",
+                        pts,
+                        "head",
+                        ear_mod_name,
+                        {
+                            "orientation": "upright",
+                            "side_sign": sign,
+                            "ear_base_z": ear_base_z,
+                            "ear_top_z": ear_top_z,
+                            "x_min": ear_x_min,
+                            "tube_radius_m": ear_tube_r,
+                            "max_blend": ear_blend_up,
+                        },
+                    )
+                    log(f"upright ear {side}: z=[{ear_base_z:.3f},{ear_top_z:.3f}] x_min={ear_x_min:.3f} tip=({pts[-1][0]:+.3f},{pts[-1][1]:+.3f},{pts[-1][2]:.3f}) n_verts={len(ep)}")
 
         # 1B. Twin Side Braids / Lateral Ears / Pigtail Loops (lateral clusters on hair_ears or braid_loops)
         braid_cfg = physics.get("braids", {})
@@ -6355,6 +6381,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     chain(f"Braid_{side}", pts, "head", braid_mod_name, {"side_sign": sign, "root_x": root_x, "z_cap": z_cap, "z_floor": z_floor})
 
         # 1B2. Top Ahoge (slender curved or upright strand above headdress/crown, rooted at head!)
+        # Topologically isolated from center crown so upright animal ears at |x|>0.07m are NEVER hijacked by SEC_Ahoge!
         ahoge_cfg = physics.get("ahoge", {})
         if ahoge_cfg.get("enabled", False):
             ah_mod_name = str(ahoge_cfg.get("module") or ("hair_ears" if "hair_ears" in module_objects else "hair_wig"))
@@ -6372,23 +6399,77 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     float(head.z) + float(ahoge_cfg.get("min_z_offset_m", 0.205)) * h_scale,
                     skull_top_ah + 0.015,
                 )
-                a_mask = (apts[:, 2] > a_z_min) & (np.abs(apts[:, 0] - head.x) < 0.20 * h_scale)
+                has_upright_ears = any(c["label"].startswith("Ear_") and c["scope_meta"].get("orientation") == "upright" for c in all_chains)
+                ear_x_barrier = float(next((c["scope_meta"].get("x_min", 0.062) for c in all_chains if c["label"].startswith("Ear_")), 0.062))
+                ah_seed_x = min(0.062 * h_scale, ear_x_barrier - 0.006) if has_upright_ears else (0.085 * h_scale)
+                ah_max_x = max(0.085, ear_x_barrier + 0.015) if has_upright_ears else (0.18 * h_scale)
+                a_mask = (apts[:, 2] > a_z_min) & (np.abs(apts[:, 0] - head.x) < ah_seed_x)
                 ap = apts[a_mask]
                 if len(ap) < 12 or (len(ap) >= 12 and float(np.percentile(ap[:, 2], 98)) - a_z_min < 0.025 * h_scale):
-                    # Auto-fallback relative to actual top of hair crown when min_z_offset_m sits above crown
-                    top_band = apts[np.abs(apts[:, 0] - head.x) < 0.20 * h_scale]
+                    top_band = apts[np.abs(apts[:, 0] - head.x) < ah_seed_x]
                     if len(top_band) >= 20:
                         z_top_auto = float(np.percentile(top_band[:, 2], 99.5))
                         a_z_auto = z_top_auto - 0.055 * h_scale
                         if a_z_auto > float(head.z) + 0.16 * h_scale:
                             a_z_min = a_z_auto
-                            a_mask = (apts[:, 2] > a_z_min) & (np.abs(apts[:, 0] - head.x) < 0.20 * h_scale)
-                            ap = apts[a_mask]
+                # 0.2mm-welded topological flood-fill strictly above a_z_min - 0.006 from center crown seeds
+                ah_target_verts: dict[str, list[int]] = {}
+                ap_topo_list = []
+                for o_ah in ah_objs:
+                    p_ah = world_coords_np(o_ah)
+                    if len(p_ah) == 0:
+                        continue
+                    e_ah = np.empty(len(o_ah.data.edges) * 2, dtype=np.int64)
+                    o_ah.data.edges.foreach_get("vertices", e_ah)
+                    e_ah = e_ah.reshape(-1, 2)
+                    _, w_ah = np.unique(np.rint(p_ah * 5000.0).astype(np.int64), axis=0, return_inverse=True)
+                    w_ah = w_ah.reshape(-1)
+                    nw_ah = int(w_ah.max()) + 1
+                    adj_ah = [[] for _ in range(nw_ah)]
+                    for a_i, b_i in e_ah:
+                        wa_i, wb_i = int(w_ah[int(a_i)]), int(w_ah[int(b_i)])
+                        if wa_i != wb_i:
+                            adj_ah[wa_i].append(wb_i)
+                            adj_ah[wb_i].append(wa_i)
+                    wpos_ah = np.zeros((nw_ah, 3), dtype=np.float64)
+                    wpos_ah[w_ah] = p_ah
+                    w_to_v_ah = [[] for _ in range(nw_ah)]
+                    for vi_a, wi_a in enumerate(w_ah):
+                        w_to_v_ah[int(wi_a)].append(vi_a)
+                    seeds_ah = [
+                        wi for wi in range(nw_ah)
+                        if wpos_ah[wi, 2] > a_z_min and abs(wpos_ah[wi, 0] - head.x) < ah_seed_x
+                    ]
+                    vis_ah = np.zeros(nw_ah, dtype=bool)
+                    stk_ah = []
+                    for s_i in seeds_ah:
+                        if not vis_ah[s_i]:
+                            vis_ah[s_i] = True
+                            stk_ah.append(s_i)
+                    while stk_ah:
+                        u = stk_ah.pop()
+                        for nb in adj_ah[u]:
+                            if vis_ah[nb]:
+                                continue
+                            if wpos_ah[nb, 2] <= a_z_min - 0.005:
+                                continue
+                            if abs(wpos_ah[nb, 0] - head.x) > ah_max_x:
+                                continue
+                            vis_ah[nb] = True
+                            stk_ah.append(nb)
+                    sel_v = []
+                    for wi in np.flatnonzero(vis_ah):
+                        if wpos_ah[wi, 2] > a_z_min:
+                            sel_v.extend(w_to_v_ah[int(wi)])
+                    if sel_v:
+                        ah_target_verts[o_ah.name] = sorted(set(sel_v))
+                        ap_topo_list.append(p_ah[ah_target_verts[o_ah.name]])
+                ap = np.vstack(ap_topo_list) if ap_topo_list else np.empty((0, 3), dtype=np.float64)
                 if len(ap) >= 12:
                     z_hi = float(np.percentile(ap[:, 2], 98))
                     if z_hi - a_z_min >= 0.022 * h_scale:
                         # Detect curved/arched ahoge: trace 3-joint 3D arc from crown root -> arch peak -> farthest tip!
-                        base_m = (ap[:, 2] <= a_z_min + 0.024 * h_scale) & (np.abs(ap[:, 0] - head.x) < 0.06 * h_scale)
+                        base_m = (ap[:, 2] <= a_z_min + 0.024 * h_scale) & (np.abs(ap[:, 0] - head.x) < ah_seed_x)
                         if base_m.sum() >= 5:
                             p_root = np.median(ap[base_m], axis=0)
                         else:
@@ -6406,7 +6487,6 @@ def make_secondary_chains(armature, names, module_objects, spec):
                                 if t_s == 0.0:
                                     pts.append((float(p_root[0]), float(p_root[1]), float(p_root[2])))
                                 else:
-                                    # Restrict upper arc slices to true ahoge height (above root + 1.5cm) to skip headband rim
                                     band = ap[(np.abs(proj - t_s) < 0.16) & (ap[:, 2] >= a_z_min + 0.015 * h_scale)]
                                     if len(band) >= 3:
                                         pts.append((float(np.median(band[:, 0])), float(np.median(band[:, 1])), float(np.percentile(band[:, 2], 70))))
@@ -6422,8 +6502,19 @@ def make_secondary_chains(armature, names, module_objects, spec):
                                     pts.append((float(np.median(band[:, 0])), float(np.median(band[:, 1])), float(z_s)))
                                 else:
                                     pts.append((float(np.median(ap[:, 0])), float(np.median(ap[:, 1])), float(z_s)))
-                        chain("Ahoge", pts, "head", ah_mod_name, {"z_min": a_z_min, "max_blend": float(ahoge_cfg.get("weight_blend", 0.94))})
-                        log(f"ahoge chain: z=[{a_z_min:.3f},{z_hi:.3f}] joints={len(pts)-1} arc_len={arc_len:.3f}m n_verts={len(ap)}")
+                        chain(
+                            "Ahoge",
+                            pts,
+                            "head",
+                            ah_mod_name,
+                            {
+                                "z_min": a_z_min,
+                                "max_blend": float(ahoge_cfg.get("weight_blend", 0.94)),
+                                "target_verts": ah_target_verts,
+                                "tube_radius_m": float(ahoge_cfg.get("tube_radius_m", 0.045)),
+                            },
+                        )
+                        log(f"ahoge chain (topo): z=[{a_z_min:.3f},{z_hi:.3f}] joints={len(pts)-1} arc_len={arc_len:.3f}m n_verts={len(ap)} x_seed={ah_seed_x:.3f}")
 
         # 1C. Standalone Hairclip Physics Part (3-bone springy badge/charm chain rooted at inner skull pin!)
         clip_cfg = physics.get("hairclip", {})
@@ -7462,7 +7553,21 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
 
     ear_owned_verts: set[tuple[str, int]] = set()
 
-    # 1. Ears -> upright ears above ear_base_z OR lateral ears outside root_x within [z_floor, z_cap]
+    def _dist_to_polyline(pt: Vector, poly: list[Vector]) -> float:
+        best = 1e9
+        for a, b in zip(poly[:-1], poly[1:]):
+            ab = b - a
+            ab2 = ab.length_squared
+            if ab2 < 1e-10:
+                d = (pt - a).length
+            else:
+                t = max(0.0, min(1.0, (pt - a).dot(ab) / ab2))
+                d = (pt - (a + ab * t)).length
+            if d < best:
+                best = d
+        return best
+
+    # 1. Ears -> upright ears above ear_base_z (strictly outboard of ear_x_min & inside ear polyline tube!) OR lateral ears outside root_x within [z_floor, z_cap]
     if ear_chains:
         ear_mod = ear_chains[0]["scope_module"]
         if ear_chains[0]["scope_meta"].get("orientation") == "lateral":
@@ -7471,20 +7576,6 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
             z_cap = float(ear_chains[0]["scope_meta"]["z_cap"])
             ear_blend = float(ear_chains[0]["scope_meta"].get("max_blend", max_blend))
             tube_r = float(ear_chains[0]["scope_meta"].get("tube_radius_m", 0.062))
-
-            def _dist_to_polyline(pt: Vector, poly: list[Vector]) -> float:
-                best = 1e9
-                for a, b in zip(poly[:-1], poly[1:]):
-                    ab = b - a
-                    ab2 = ab.length_squared
-                    if ab2 < 1e-10:
-                        d = (pt - a).length
-                    else:
-                        t = max(0.0, min(1.0, (pt - a).dot(ab) / ab2))
-                        d = (pt - (a + ab * t)).length
-                    if d < best:
-                        best = d
-                return best
 
             for obj in module_objects.get(ear_mod, []):
                 pts_w = world_coords_np(obj)
@@ -7513,26 +7604,34 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                         if ramp > 0.25:
                             ear_owned_verts.add((obj.name, vi))
         else:
-            ear_base_z = ear_chains[0]["scope_meta"]["ear_base_z"]
+            ear_base_z = float(ear_chains[0]["scope_meta"]["ear_base_z"])
+            ear_x_min = float(ear_chains[0]["scope_meta"].get("x_min", 0.052))
+            ear_tube_r = float(ear_chains[0]["scope_meta"].get("tube_radius_m", 0.068))
+            ear_blend = float(ear_chains[0]["scope_meta"].get("max_blend", min(0.78, max_blend)))
             for obj in module_objects.get(ear_mod, []):
                 pts_w = world_coords_np(obj)
                 for vi, w_arr in enumerate(pts_w):
                     if w_arr[2] <= ear_base_z:
                         continue
-                    if abs(float(w_arr[0]) - head.x) < 0.014:
+                    if abs(float(w_arr[0]) - head.x) < ear_x_min:
                         continue
                     w = Vector(w_arr)
-                    ramp = min(1.0, (w.z - ear_base_z) / 0.058) ** 1.5
-                    matching = [c for c in ear_chains if (w.x - head.x) * c["scope_meta"]["side_sign"] > 0.014]
+                    matching = [c for c in ear_chains if (w.x - head.x) * c["scope_meta"]["side_sign"] > ear_x_min]
                     if not matching:
                         continue
                     c = matching[0]
+                    poly = [Vector(p) for p in c["points"]]
+                    if _dist_to_polyline(w, poly) > ear_tube_r:
+                        continue
+                    t_z = min(1.0, (w.z - ear_base_z) / 0.048)
+                    ramp = t_z * t_z * (3.0 - 2.0 * t_z)
                     pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
-                    sigma = 0.065
+                    sigma = 0.055
                     sw = {b: math.exp(-((w - p).length ** 2) / (2 * sigma * sigma)) for b, p in pts}
                     tot = sum(sw.values())
-                    if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, ramp * max_blend):
+                    if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, ramp * ear_blend):
                         changed += 1
+                        ear_owned_verts.add((obj.name, vi))
 
     # 1B. Twin Side Braids / Lateral Fin Ears -> strictly outside skull root_x and inside [z_floor, z_cap]
     if braid_chains:
@@ -7561,25 +7660,32 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, ramp * max_blend):
                     changed += 1
 
-    # 1B2. Top Ahoge -> strictly above z_min
+    # 1B2. Top Ahoge -> strictly topologically scoped ahoge strand (NEVER hijacks cat/fox/bunny ear tips!)
     if ahoge_chains:
         c = ahoge_chains[0]
         ah_mod = c["scope_module"]
         z_min = float(c["scope_meta"]["z_min"])
         ah_blend = float(c["scope_meta"].get("max_blend", 0.92))
+        ah_tube_r = float(c["scope_meta"].get("tube_radius_m", 0.045))
+        ah_tmap = c["scope_meta"].get("target_verts") or {}
+        poly_ah = [Vector(p) for p in c["points"]]
         pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
-        sigma = 0.055
+        sigma = 0.048
         for obj in module_objects.get(ah_mod, []):
             pts_w = world_coords_np(obj)
-            for vi, w_arr in enumerate(pts_w):
+            t_set = set(ah_tmap.get(obj.name, [])) if ah_tmap else None
+            iter_vis = sorted(t_set) if t_set is not None else range(len(pts_w))
+            for vi in iter_vis:
+                if (obj.name, vi) in ear_owned_verts:
+                    continue
+                w_arr = pts_w[vi]
                 if float(w_arr[2]) <= z_min:
                     continue
-                if abs(float(w_arr[0]) - head.x) > 0.20:
-                    continue
                 w = Vector(w_arr)
-                # Ramp quickly by either height above root OR distance along the curved ahoge arc!
+                if _dist_to_polyline(w, poly_ah) > ah_tube_r:
+                    continue
                 d_root = (w - pts[0][1]).length
-                ramp = max(min(1.0, (w.z - z_min) / 0.026) ** 1.1, min(1.0, d_root / 0.045))
+                ramp = max(min(1.0, (w.z - z_min) / 0.024) ** 1.1, min(1.0, d_root / 0.045))
                 sw = {b: math.exp(-((w - p).length ** 2) / (2 * sigma * sigma)) for b, p in pts}
                 tot = sum(sw.values())
                 if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, ramp * ah_blend):
@@ -8199,7 +8305,18 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
 
             # Classify dominant domain per vertex to protect pure leg_L <-> leg_R and pure leg <-> skirt boundaries
             # (skirt vertices with smooth hips+UpperLeg follow stay in "skirt" so post-smoothing produces ZERO cliffs!)
-            col_doms = [classify_group(bn) if not bn.startswith("SEC_") else ("skirt" if "skirt" in bn.lower() else "sec") for bn in gnames]
+            def _sec_dom(bn: str) -> str:
+                bl = bn.lower()
+                if "skirt" in bl:
+                    return "skirt"
+                if "ear_" in bl:
+                    return "ear"
+                if "ahoge" in bl:
+                    return "ahoge"
+                if "sleeve" in bl:
+                    return "sleeve"
+                return "sec"
+            col_doms = [classify_group(bn) if not bn.startswith("SEC_") else _sec_dom(bn) for bn in gnames]
             hips_cols = [ci for ci, bn in enumerate(gnames) if "hips" in bn.lower() or "skirt" in bn.lower()]
             v_dom = []
             for vi in range(n_v):
@@ -8216,7 +8333,11 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
             E = E.reshape(-1, 2)
             if len(E) == 0:
                 continue
-            blocked_pairs = [{"leg_L", "leg_R"}, {"leg_L", "skirt"}, {"leg_R", "skirt"}, {"arm_L", "arm_R"}]
+            blocked_pairs = [
+                {"leg_L", "leg_R"}, {"leg_L", "skirt"}, {"leg_R", "skirt"},
+                {"arm_L", "arm_R"}, {"ear", "ahoge"},
+                {"skirt", "sleeve"}, {"skirt", "arm_L"}, {"skirt", "arm_R"},
+            ]
             ok_e = np.array([{v_dom[int(a)], v_dom[int(b)]} not in blocked_pairs for a, b in E], dtype=bool)
             Es = E[ok_e]
             if len(Es) == 0:
@@ -8272,24 +8393,27 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
             # distributed multi-bone SEC_Skirt chains against single rigid J_Bip_C_Hips and creates neutral_bone=1.0 holes!)
             if n_c > 4:
                 sk_cols_n = [ci for ci, bn in enumerate(gnames) if "SEC_Skirt" in bn]
+                bob_cols_n = [ci for ci, bn in enumerate(gnames) if "SEC_BobHair" in bn]
                 sk_sum_pre = W[:, sk_cols_n].sum(axis=1) if sk_cols_n else None
+                bob_sum_pre = W[:, bob_cols_n].sum(axis=1) if bob_cols_n else None
                 top4_idx = np.argpartition(W, -4, axis=1)[:, -4:]
                 W_top4 = np.zeros_like(W)
                 rows = np.arange(n_v)[:, None]
                 W_top4[rows, top4_idx] = W[rows, top4_idx]
-                # Preserve exact total SEC_Skirt vs non-skirt (Hips) ratio so Top-4 never inflates Hips weight!
-                if sk_cols_n and sk_sum_pre is not None:
-                    sk_mask_col = np.zeros(n_c, dtype=bool)
-                    sk_mask_col[sk_cols_n] = True
-                    sk_sum_post = W_top4[:, sk_mask_col].sum(axis=1)
-                    non_sum_post = W_top4[:, ~sk_mask_col].sum(axis=1)
-                    non_sum_pre = np.maximum(0.0, 1.0 - sk_sum_pre)
-                    adj = (sk_sum_pre > 0.10) & (sk_sum_post > 1e-5)
-                    if np.any(adj):
-                        sk_scale = np.where(adj, sk_sum_pre / np.maximum(sk_sum_post, 1e-6), 1.0)
-                        non_scale = np.where(adj & (non_sum_post > 1e-5), non_sum_pre / np.maximum(non_sum_post, 1e-6), 1.0)
-                        W_top4[:, sk_mask_col] *= sk_scale[:, None]
-                        W_top4[:, ~sk_mask_col] *= non_scale[:, None]
+                # Preserve exact total multi-chain (SEC_Skirt / SEC_BobHair) vs rigid parent ratio so Top-4 NEVER creates cliffs!
+                for grp_cols, grp_sum_pre in ((sk_cols_n, sk_sum_pre), (bob_cols_n, bob_sum_pre)):
+                    if grp_cols and grp_sum_pre is not None:
+                        grp_mask_col = np.zeros(n_c, dtype=bool)
+                        grp_mask_col[grp_cols] = True
+                        grp_sum_post = W_top4[:, grp_mask_col].sum(axis=1)
+                        non_sum_post = W_top4[:, ~grp_mask_col].sum(axis=1)
+                        non_sum_pre = np.maximum(0.0, 1.0 - grp_sum_pre)
+                        adj = (grp_sum_pre > 0.10) & (grp_sum_post > 1e-5)
+                        if np.any(adj):
+                            grp_scale = np.where(adj, grp_sum_pre / np.maximum(grp_sum_post, 1e-6), 1.0)
+                            non_scale = np.where(adj & (non_sum_post > 1e-5), non_sum_pre / np.maximum(non_sum_post, 1e-6), 1.0)
+                            W_top4[:, grp_mask_col] *= grp_scale[:, None]
+                            W_top4[:, ~grp_mask_col] *= non_scale[:, None]
                 W = W_top4
             W[W < 0.004] = 0.0
             tot = W.sum(axis=1, keepdims=True)
@@ -11584,7 +11708,7 @@ def main():
             module_objects,
             armature,
             iters=sec_smooth_iters,
-            hair_iters=int(hair_smooth_iters) if hair_smooth_iters is not None else min(sec_smooth_iters, 3),
+            hair_iters=int(hair_smooth_iters) if hair_smooth_iters is not None else min(sec_smooth_iters, 5),
             head_z_ref=float(head_p.z),
         )
 
