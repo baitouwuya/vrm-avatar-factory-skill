@@ -7071,7 +7071,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
         # 8. Oversized Baggy Sleeve Underside Drape & Furisode Hanging Sleeve Tails
         sd_cfg = physics.get("sleeve_drape", {})
         if sd_cfg.get("enabled", False) and outfit:
-            opts = np.vstack([world_coords_np(o) for o in outfit])
+            opts_all = np.vstack([world_coords_np(o) for o in outfit])
             l_sh_p = landmark(armature, names, "leftUpperArm")
             r_sh_p = landmark(armature, names, "rightUpperArm")
             l_el_p = landmark(armature, names, "leftLowerArm")
@@ -7085,15 +7085,33 @@ def make_secondary_chains(armature, names, module_objects, spec):
             el_x_sd = 0.5 * (abs(l_el_p.x - cx_sd) + abs(r_el_p.x - cx_sd))
             wr_x_sd = 0.5 * (abs(l_ha_p.x - cx_sd) + abs(r_ha_p.x - cx_sd))
             furisode = bool(sd_cfg.get("furisode_mode", False))
-            z_start_drop = float(sd_cfg.get("z_start_drop_m", (0.032 if furisode else 0.025) * h_scale))
+            z_start_drop = float(sd_cfg.get("z_start_drop_m", (0.020 if furisode else 0.025) * h_scale))
             max_drop = float(sd_cfg.get("max_drop_m", (0.58 if furisode else 0.19) * h_scale))
             n_sd_bones = max(2, int(sd_cfg.get("bones", 4 if furisode else 2)))
-            sd_blend = float(sd_cfg.get("weight_blend", 0.96 if furisode else 0.50))
+            sd_blend = float(sd_cfg.get("weight_blend", 0.97 if furisode else 0.50))
             ext_past_wr = float(sd_cfg.get("extend_past_wrist_m", 0.24 * h_scale))
-            for side, sign, ua_key, la_key in (
-                ("L", left_sign, "leftUpperArm", "leftLowerArm"),
-                ("R", -left_sign, "rightUpperArm", "rightLowerArm"),
+            for side, sign, ua_key, la_key, ha_key in (
+                ("L", left_sign, "leftUpperArm", "leftLowerArm", "leftHand"),
+                ("R", -left_sign, "rightUpperArm", "rightLowerArm", "rightHand"),
             ):
+                # Filter STRICTLY to this side's arm-weighted vertices so flared miniskirt/bow verts NEVER bend
+                # SleeveForearm bones inward into the skirt (which makes gravity fling the sleeve outward like a flag!).
+                if furisode:
+                    side_arm_bones = {names.get(ua_key, ""), names.get(la_key, ""), names.get(ha_key, "")}
+                    arm_pts_list = []
+                    for o_sd in outfit:
+                        p_sd = world_coords_np(o_sd)
+                        a_gi = {g.index for g in o_sd.vertex_groups if g.name in side_arm_bones}
+                        if a_gi:
+                            keep_sd = [
+                                vi for vi, v in enumerate(o_sd.data.vertices)
+                                if sum(g.weight for g in v.groups if g.group in a_gi) >= 0.45
+                            ]
+                            if keep_sd:
+                                arm_pts_list.append(p_sd[keep_sd])
+                    opts = np.vstack(arm_pts_list) if arm_pts_list and sum(len(a) for a in arm_pts_list) >= 25 else opts_all
+                else:
+                    opts = opts_all
                 sx_all = (opts[:, 0] - cx_sd) * sign
                 if furisode:
                     # ONE cohesive hanging furisode curtain chain per arm (parented strictly to LowerArm so elbow bends NEVER tear one cloth sheet!)
@@ -7117,15 +7135,11 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     if z_top - z_bot < (0.050 if furisode else 0.035) * h_scale:
                         continue
                     if furisode:
+                        # Clean vertical plumb-line axis centered on true arm-owned sleeve vertices (ZERO diagonal tilt -> ZERO flag fling!)
+                        x_plumb = float(np.median(sp[:, 0]))
+                        y_plumb = float(np.median(sp[:, 1]))
                         z_levels = np.linspace(z_top, z_bot, n_sd_bones + 1)
-                        dz_band = max((z_top - z_bot) / max(n_sd_bones, 2), 0.025 * h_scale)
-                        pts = []
-                        for zl in z_levels:
-                            sl = sp[np.abs(sp[:, 2] - zl) <= dz_band * 0.65]
-                            if len(sl) >= 6:
-                                pts.append((float(np.median(sl[:, 0])), float(np.median(sl[:, 1])), float(zl)))
-                            else:
-                                pts.append((float(np.median(sp[:, 0])), float(np.median(sp[:, 1])), float(zl)))
+                        pts = [(x_plumb, y_plumb, float(zl)) for zl in z_levels]
                     else:
                         x_mid = float(cx_sd + sign * 0.5 * (x0 + x1))
                         y_mid = float(np.median(sp[:, 1]))
@@ -7151,6 +7165,8 @@ def make_secondary_chains(armature, names, module_objects, spec):
                             "furisode_mode": furisode,
                         },
                     )
+                    if furisode:
+                        log(f"furisode plumb chain {seg_name}_{side}: x={pts[0][0]:+.3f} y={pts[0][1]:+.3f} z=[{z_top:.3f}->{z_bot:.3f}] n_arm_verts={len(sp)}")
 
         # 9. Hoodie Drawstrings (detached cord islands + free-hanging lower cord tips, ZERO chest/logo distortion!)
         ds_cfg = physics.get("drawstrings", {})
@@ -8146,11 +8162,11 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                         arm_w = sum(g.weight for g in v_obj.groups if vg_id_to_name.get(g.group, "") in arm_allowed_bones)
                         if arm_w < 0.45:
                             continue
-                        # Smooth vertical ramp into ONE unified hanging silk curtain (outer hem u_x->1.0 is FREE, NEVER pinned to LowerArm!)
-                        t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / max(0.075 * max(z_span / 0.35, 0.6), 0.055)))
+                        # Fast smooth top hinge right under forearm into ONE unified hanging silk curtain (ZERO stiff horizontal flange!)
+                        t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / 0.044))
                         u_x = (sx - x0) / x_span
-                        t_x = max(0.55, min(1.0, u_x / 0.12)) if u_x < 0.12 else 1.0
-                        blend_f = t_x * (t_z ** 1.15) * sd_blend
+                        t_x = max(0.65, min(1.0, u_x / 0.10)) if u_x < 0.10 else 1.0
+                        blend_f = t_x * (t_z ** 1.1) * sd_blend
                     else:
                         # Smooth window fading to 0 at segment ends (shoulder/elbow/wrist) & top of arm!
                         u_x = (sx - x0) / x_span
@@ -12116,10 +12132,10 @@ def main():
         elif label.startswith("SleeveUpper") or label.startswith("SleeveForearm") or label.startswith("SleeveOuter"):
             physics_cfg = dict(physics.get("sleeve_drape", {}))
             if bool(physics_cfg.get("furisode_mode", False)):
-                physics_cfg.setdefault("stiffness", 0.18)
-                physics_cfg.setdefault("stiffness_tip", 0.08)
-                physics_cfg.setdefault("drag", 0.42)
-                physics_cfg.setdefault("gravity_power", 0.68)
+                physics_cfg.setdefault("stiffness", 0.08)
+                physics_cfg.setdefault("stiffness_tip", 0.04)
+                physics_cfg.setdefault("drag", 0.48)
+                physics_cfg.setdefault("gravity_power", 0.90)
                 physics_cfg.setdefault("hit_radius", 0.014)
                 # Keep cohesive furisode curtain free of tight hip/thigh collider pinching (prevents origami crumpling!)
                 groups = []
