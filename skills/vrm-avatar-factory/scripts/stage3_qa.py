@@ -12,14 +12,15 @@ import math
 import struct
 import subprocess
 import sys
-from collections import deque
+import tempfile
+from collections import defaultdict
 from pathlib import Path
 
-import bmesh
 import bpy
 import numpy as np
 from mathutils import Euler, Matrix, Quaternion, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,13 @@ def trs(node):
     return Matrix.Translation(translation) @ Quaternion((gltf_w, gltf_x, gltf_y, gltf_z)).to_matrix().to_4x4() @ Matrix.Diagonal((scale.x, scale.y, scale.z, 1.0))
 
 
+def has_nonidentity_rotation(node):
+    rotation = trs(node).to_quaternion()
+    # Both quaternion signs encode the same rotation. Matrix-form nodes also
+    # need this check because a missing rotation property implies nothing there.
+    return max(abs(rotation.x), abs(rotation.y), abs(rotation.z), abs(abs(rotation.w) - 1.0)) > 1e-5
+
+
 def node_world_matrices(doc):
     nodes = doc.get("nodes", [])
     parents = {child: index for index, node in enumerate(nodes) for child in node.get("children", [])}
@@ -105,13 +113,14 @@ def collider_penetration(point, hit_radius, collider, worlds):
     return max(0.0, -collider_signed_clearance(point, hit_radius, collider, worlds))
 
 
-def structural_gate(path: Path, imported_objects):
-    doc, payload = read_glb(path)
+def structural_gate(path: Path, imported_objects, doc=None, world_state=None):
+    if doc is None:
+        doc, _ = read_glb(path)
     extensions = doc.get("extensions", {})
     vrm = extensions.get("VRMC_vrm", {})
     spring = extensions.get("VRMC_springBone", {})
     bones = vrm.get("humanoid", {}).get("humanBones", {})
-    worlds, parents = node_world_matrices(doc)
+    worlds, parents = world_state if world_state is not None else node_world_matrices(doc)
     failures = []
     if doc.get("asset", {}).get("version") != "2.0":
         failures.append("asset.version is not 2.0")
@@ -143,72 +152,94 @@ def structural_gate(path: Path, imported_objects):
     spring_rows = []
     rest_overlap = 0.0
     rest_min_clearance = 999.0
-    rest_overlap_details = []
+    worst_contacts = {}
+    rest_samples_checked = 0
+    collider_rows = spring.get("colliders", [])
+    collider_groups = spring.get("colliderGroups", [])
     for spring_row in spring.get("springs", []):
+        name = spring_row.get("name")
         joints = spring_row.get("joints", [])
-        if len(joints) < 2:
-            failures.append(f"spring {spring_row.get('name')} has fewer than two joints")
         nodes = [joint.get("node") for joint in joints]
-        if any(node is None or node < 0 or node >= node_count for node in nodes):
-            failures.append(f"spring {spring_row.get('name')} references an invalid node")
-        for parent, child in zip(nodes, nodes[1:]):
-            if parents.get(child) != parent:
-                failures.append(f"spring {spring_row.get('name')} is not a parent chain")
         groups = spring_row.get("colliderGroups", [])
-        if not groups or any(group < 0 or group >= group_count for group in groups):
-            failures.append(f"spring {spring_row.get('name')} has invalid collider groups")
-        # Root-inclusive rest-overlap check: verify BOTH joint head (including root *_1!) and tail against all bound colliders.
+        spring_rows.append({"name": name, "joints": len(joints), "collider_groups": len(groups)})
+        if len(joints) < 2:
+            failures.append(f"spring {name} has fewer than two joints")
+        if any(type(node) is not int or not 0 <= node < node_count for node in nodes):
+            failures.append(f"spring {name} references an invalid node")
+            continue
+        if any(parents.get(child) != parent for parent, child in zip(nodes, nodes[1:])):
+            failures.append(f"spring {name} is not a parent chain")
+        valid_groups = [group for group in groups if type(group) is int and 0 <= group < group_count]
+        if not groups or len(valid_groups) != len(groups):
+            failures.append(f"spring {name} has invalid collider groups")
+        bound = set()
+        for index in valid_groups:
+            for collider_index in collider_groups[index].get("colliders", []):
+                if type(collider_index) is not int or not 0 <= collider_index < collider_count:
+                    failures.append(f"spring {name} references invalid collider {collider_index}")
+                    continue
+                collider = collider_rows[collider_index]
+                collider_node = collider.get("node")
+                shape = collider.get("shape") or {}
+                geometry = shape.get("sphere") or shape.get("capsule") or {}
+                radius = geometry.get("radius")
+                if (type(collider_node) is not int or not 0 <= collider_node < node_count or
+                        not isinstance(radius, (float, int)) or not math.isfinite(radius) or radius < 0):
+                    failures.append(f"spring {name} binds collider {collider_index} with an invalid node or shape")
+                    continue
+                bound.add(collider_index)
+        if groups and not bound:
+            failures.append(f"spring {name} has no valid colliders in the bound groups")
+        # The next node is the simulated tip. Check it with its controlling
+        # joint radius and retain the factory's additional root-inclusive margin.
         for joint_index, joint in enumerate(joints[:-1]):
             head_pt = worlds[nodes[joint_index]].translation
             tail_pt = worlds[nodes[joint_index + 1]].translation
-            hit_r = float(joint.get("hitRadius", 0.0))
-            for group_index in groups:
-                group = spring.get("colliderGroups", [])[group_index]
-                for collider_index in group.get("colliders", []):
-                    if collider_index < 0 or collider_index >= collider_count:
-                        failures.append(f"spring {spring_row.get('name')} references invalid collider {collider_index}")
-                        continue
-                    col_obj = spring["colliders"][collider_index]
-                    for pt_tag, pt in (("head", head_pt), ("tail", tail_pt)):
-                        clr = collider_signed_clearance(pt, hit_r, col_obj, worlds)
-                        if clr < rest_min_clearance:
-                            rest_min_clearance = clr
-                        if clr < -1e-6:
-                            ov = float(-clr)
-                            rest_overlap = max(rest_overlap, ov)
-                            if len(rest_overlap_details) < 24:
-                                rest_overlap_details.append({
-                                    "spring": spring_row.get("name"),
-                                    "joint_index": joint_index,
-                                    "end": pt_tag,
-                                    "collider_index": collider_index,
-                                    "overlap_m": round(ov, 6),
-                                })
-        spring_rows.append({"name": spring_row.get("name"), "joints": len(joints), "collider_groups": len(groups)})
+            hit_r = joint.get("hitRadius", 0.0)
+            if not isinstance(hit_r, (float, int)) or not math.isfinite(hit_r) or hit_r < 0:
+                failures.append(f"spring {name} has an invalid hitRadius at joint {joint_index}")
+                continue
+            for collider_index in sorted(bound):
+                for pt_tag, pt in (("head", head_pt), ("tail", tail_pt)):
+                    clr = collider_signed_clearance(pt, hit_r, collider_rows[collider_index], worlds)
+                    rest_samples_checked += 1
+                    rest_min_clearance = min(rest_min_clearance, clr)
+                    if clr < -1e-6:
+                        overlap = float(-clr)
+                        rest_overlap = max(rest_overlap, overlap)
+                        key = (name, collider_index)
+                        if key not in worst_contacts or overlap > worst_contacts[key]["overlap_m"]:
+                            worst_contacts[key] = {
+                                "spring": name, "joint_index": joint_index, "end": pt_tag,
+                                "collider_index": collider_index, "overlap_m": overlap,
+                                "joint_xyz_gltf": [round(float(value), 6) for value in pt],
+                            }
+    rest_overlap_details = sorted(worst_contacts.values(), key=lambda row: -row["overlap_m"])[:24]
     if rest_overlap > 1e-5:
         failures.append(f"rest_overlap is {rest_overlap:.8f}m")
 
     packed_images = all("bufferView" in image for image in doc.get("images", [])) and all("uri" not in buffer for buffer in doc.get("buffers", []))
     if not packed_images:
         failures.append("one or more textures are external rather than packed in the GLB")
+    node_rows = doc.get("nodes", [])
     non_identity_human_bones = []
     for hb_name, hb_info in bones.items():
-        if isinstance(hb_info, dict) and "node" in hb_info:
-            r = doc["nodes"][int(hb_info["node"])].get("rotation", [0.0, 0.0, 0.0, 1.0])
-            if max(abs(r[0]), abs(r[1]), abs(r[2]), abs(r[3] - 1.0)) > 1e-5:
-                non_identity_human_bones.append(hb_name)
+        index = hb_info.get("node") if isinstance(hb_info, dict) else None
+        if type(index) is not int or not 0 <= index < node_count:
+            failures.append(f"human bone {hb_name} references an invalid node")
+        elif has_nonidentity_rotation(node_rows[index]):
+            non_identity_human_bones.append(hb_name)
     non_identity_spring_joints = []
-    for sp_row in spring.get("springs", []):
-        for jt in sp_row.get("joints", []):
-            if "node" in jt:
-                ni = int(jt["node"])
-                r = doc["nodes"][ni].get("rotation", [0.0, 0.0, 0.0, 1.0])
-                if max(abs(r[0]), abs(r[1]), abs(r[2]), abs(r[3] - 1.0)) > 1e-5:
-                    non_identity_spring_joints.append(doc["nodes"][ni].get("name", str(ni)))
+    for spring_row in spring.get("springs", []):
+        for joint in spring_row.get("joints", []):
+            index = joint.get("node")
+            if type(index) is int and 0 <= index < node_count and has_nonidentity_rotation(node_rows[index]):
+                non_identity_spring_joints.append(node_rows[index].get("name", str(index)))
     warnings_list = []
-    if non_identity_human_bones:
+    if non_identity_human_bones or non_identity_spring_joints:
         warnings_list.append(
-            f"non_identity_human_bones={len(non_identity_human_bones)} (may trigger Warudo BoneNormalizer gravity inversion)"
+            f"non_identity_human_bones={len(non_identity_human_bones)}, "
+            f"non_identity_spring_joints={len(non_identity_spring_joints)} (verify Warudo normalization)"
         )
     report = {
         "passed": not failures,
@@ -229,6 +260,7 @@ def structural_gate(path: Path, imported_objects):
         "rest_overlap": rest_overlap,
         "rest_min_clearance_m": round(float(rest_min_clearance), 6) if rest_min_clearance < 900.0 else None,
         "rest_overlap_details": rest_overlap_details,
+        "collider_rest_samples_checked": rest_samples_checked,
         "packed_textures": packed_images,
         "finite_json": finite(doc),
         "failures": failures,
@@ -349,15 +381,19 @@ def rotate_world(armature, bone, axis, degrees):
     bpy.context.view_layer.update()
 
 
-def simulate_spring(armature, frames):
+def simulate_spring(armature, frames, *, strict=False):
     spring = armature.data.vrm_addon_extension.spring_bone1
     # Never re-assign enable_animation=True when already True: VRM Add-on's update callback resets solver velocity!
     if not spring.enable_animation:
         spring.enable_animation = True
     for _ in range(frames):
         try:
-            bpy.ops.vrm.update_spring_bone1_animation(delta_time=1.0 / 30.0)
+            status = bpy.ops.vrm.update_spring_bone1_animation(delta_time=1.0 / 30.0)
+            if strict and "FINISHED" not in status:
+                raise RuntimeError(f"spring simulation step returned {status}")
         except Exception as exc:
+            if strict:
+                raise
             log("spring simulation step skipped", exc)
             break
         bpy.context.view_layer.update()
@@ -1220,118 +1256,1235 @@ def evaluate_front_render_gates(center: Vector, height: float, armature, objects
     return skin_report, clip_report
 
 
-def evaluate_mesh_weight_cliff_edges(armature, objects, threshold: float = 0.50) -> dict:
-    """Count interior edges within each connected topological shell of attached outfit/hair meshes with weight jump > threshold."""
-    deform_bones = {b.name for b in armature.data.bones}
-    per_mesh: dict[str, dict] = {}
+def audit_xyz(point):
+    return [round(float(coordinate), 6) for coordinate in point]
+
+
+def audit_components(count, edges):
+    """Label the connected components of an indexed (possibly induced) graph."""
+    labels = np.arange(count, dtype=np.int32)
+    a, b = edges.T
+    while True:
+        lo = np.minimum(labels[a], labels[b])
+        hi = np.maximum(labels[a], labels[b])
+        merge = lo != hi
+        if not merge.any():
+            return labels
+        np.minimum.at(labels, hi[merge], lo[merge])
+        while not np.array_equal(labels, labels[labels]):
+            labels = labels[labels]
+
+
+class RigAuditMesh:
+    def __init__(self, obj, bones):
+        self.obj = obj
+        self.name = obj.name
+        self.module = obj.name.lower().split('__', 1)[0].split('.', 1)[0]
+        self.mesh = obj.data
+        self.points = self.world_points(self.mesh.vertices)
+        groups = {group.index: group.name for group in obj.vertex_groups if group.name in bones}
+        self.weights = []
+        for vertex in self.mesh.vertices:
+            row = {groups[g.group]: float(g.weight) for g in vertex.groups if g.group in groups and g.weight > 1e-6}
+            total = sum(row.values())
+            self.weights.append({name: weight / total for name, weight in row.items()} if total else {})
+        self._topology = None
+
+    def world_points(self, coordinates):
+        local = np.empty(len(coordinates) * 3, dtype=np.float32)
+        coordinates.foreach_get('co', local)
+        world = np.asarray(self.obj.matrix_world, dtype=np.float64)
+        return local.reshape(-1, 3) @ world[:3, :3].T + world[:3, 3]
+
+    def topology(self):
+        """Use real surface edges and stitch only unambiguous, exact glTF split seams.
+
+        A seam needs a matching boundary edge and identical endpoint skin weights.
+        Proximity or a single coincident point cannot join independent shoes/islands.
+        """
+        if self._topology is not None:
+            return self._topology
+        edges = np.empty(len(self.mesh.edges) * 2, dtype=np.int32)
+        self.mesh.edges.foreach_get('vertices', edges)
+        edges = edges.reshape(-1, 2)
+        loops = np.empty(len(self.mesh.loops), dtype=np.int32)
+        self.mesh.loops.foreach_get('edge_index', loops)
+        face_uses = np.bincount(loops, minlength=len(edges))
+        boundary = edges[face_uses == 1]
+        stitch, sewn = [], []
+        if len(boundary):
+            vertices, inverse = np.unique(boundary, return_inverse=True)
+            _, point_ids = np.unique(self.points[vertices], axis=0, return_inverse=True)
+            ends = point_ids.reshape(-1)[inverse.reshape(-1, 2)]
+            # Order both indices by the same geometric endpoint.
+            ordered = np.where((ends[:, :1] <= ends[:, 1:]), boundary, boundary[:, ::-1])
+            keys = np.sort(ends, axis=1)
+            _, ids, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+            ids = ids.reshape(-1)
+            paired = np.flatnonzero((counts[ids] == 2) & (keys[:, 0] != keys[:, 1]))
+            paired = paired[np.argsort(ids[paired])]
+            for i, j in paired.reshape(-1, 2):
+                a, b = map(int, ordered[i])
+                c, d = map(int, ordered[j])
+                if self.weights[a] == self.weights[c] and self.weights[b] == self.weights[d]:
+                    stitch.extend(((a, c), (b, d)))
+                    sewn.append((a, b))
+        surface = edges[face_uses > 0]
+        interior = edges[face_uses == 2]
+        if stitch:
+            surface = np.vstack((surface, np.asarray(stitch, dtype=np.int32)))
+            interior = np.vstack((interior, np.asarray(sewn, dtype=np.int32)))
+        labels = audit_components(len(self.points), surface)
+        self._topology = (surface, interior, labels)
+        return self._topology
+
+
+def audit_polyline(points, joints):
+    """Return distance and segment index for the closest point on a rest polyline."""
+    best = np.full(len(points), np.inf)
+    segment = np.zeros(len(points), dtype=np.int32)
+    for index, (start, end) in enumerate(zip(joints, joints[1:])):
+        axis = end - start
+        rel = points - start
+        t = np.clip(np.einsum('ij,j->i', rel, axis) / max(float(axis @ axis), 1e-20), 0.0, 1.0)
+        residual = rel - t[:, None] * axis
+        squared = np.einsum('ij,ij->i', residual, residual)
+        nearer = squared < best
+        best[nearer] = squared[nearer]
+        segment[nearer] = index
+    return np.sqrt(best), segment
+
+
+def audit_landmarks(armature, objects):
+    humanoid = get_humanoid_pose_bones(armature)
+    for side, prefix in (('left', 'l'), ('right', 'r')):
+        for kind in ('toes', 'eye'):
+            humanoid[prefix + kind] = find_humanoid_pose_bone(
+                armature, f'{side}_{kind}', (f'J_Bip_{prefix.upper()}_{kind.title()}',)
+            )
+    sites = {key: np.array(armature.matrix_world @ bone.bone.head_local) for key, bone in humanoid.items() if bone}
+    pair = next(((a, b) for a, b in (('lua', 'rua'), ('lfoot', 'rfoot')) if {a, b} <= sites.keys()), None)
+    width = sites[pair[0]] - sites[pair[1]] if pair else np.zeros(3)
+    width[2] = 0.0
+    lateral = width / max(np.linalg.norm(width), 1e-12)
+    front = np.cross(lateral, (0.0, 0.0, 1.0))
+    head_span = max(
+        (float(np.ptp(mesh.points[:, 2])) for mesh in objects if is_face_mesh(mesh.obj)),
+        default=0.45 * np.linalg.norm(sites.get('head', np.zeros(3)) - sites.get('hips', np.zeros(3))),
+    )
+    return humanoid, sites, lateral, front, head_span
+
+
+def audit_zone(point, sites, lateral, front, head_span):
+    origin = sites['hips']
+    levels = (
+        ('head', sites.get('neck', sites['head'])[2]),
+        ('upper torso', sites.get('chest', sites['head'])[2]),
+        ('waist/torso', origin[2]),
+        ('hip/thigh', np.mean([sites[k][2] for k in ('lll', 'rll')])),
+        ('shin', np.mean([sites[k][2] for k in ('lfoot', 'rfoot')])),
+        ('foot', -np.inf),
+    )
+    zone = next(label for label, z in levels if point[2] >= z)
+    x, depth = (point - origin) @ lateral, (point - origin) @ front
+    if zone in {'upper torso', 'waist/torso'} and {'lua', 'rua'} <= sites.keys():
+        shoulder_half_span = 0.5 * abs((sites['lua'] - sites['rua']) @ lateral)
+        if abs(x) > shoulder_half_span:
+            zone = 'arm/sleeve'
+    side = 'left' if x > 0.1 * head_span else 'right' if x < -0.1 * head_span else 'center'
+    depth_region = 'front' if depth > 0.1 * head_span else 'back' if depth < -0.1 * head_span else 'mid-depth'
+    return f'{side} {depth_region} {zone}'
+
+
+def evaluate_mesh_weight_cliff_edges(meshes, sites, lateral, front, head_span, highlights):
+    """Measure normalized weight transfer once for the legacy gate and audit breakdown."""
+    legacy_threshold, threshold = 0.50, 0.45
+    per_mesh, groups = {}, {}
     total_cliffs = 0
-    global_worst = None
-
-    for obj in objects:
-        if obj.type != "MESH" or is_base_body_mesh(obj) or is_face_mesh(obj):
+    global_worst, global_score = None, -1.0
+    for mesh in meshes:
+        legacy_mesh = not (is_base_body_mesh(mesh.obj) or is_face_mesh(mesh.obj))
+        _, interior, labels = mesh.topology()
+        shell_ids, shell_index, shell_sizes = np.unique(labels, return_inverse=True, return_counts=True)
+        shell_index = shell_index.reshape(-1)
+        cliff_count = 0
+        marked = highlights.setdefault(mesh.name, set())
+        worst, worst_score = None, -1.0
+        for a, b in interior:
+            wa, wb = mesh.weights[a], mesh.weights[b]
+            if wa == wb:
+                continue
+            changes = {name: wa.get(name, 0.0) - wb.get(name, 0.0) for name in wa.keys() | wb.keys()}
+            bone_jump = max(map(abs, changes.values()))
+            l1_jump = sum(map(abs, changes.values()))
+            score = max(bone_jump, 0.5 * l1_jump)
+            if legacy_mesh and score > legacy_threshold:
+                cliff_count += 1
+            if score <= threshold and score <= worst_score:
+                continue
+            mid = (mesh.points[a] + mesh.points[b]) * 0.5
+            shell = int(shell_index[a])
+            sample = {
+                'mesh': mesh.name, 'edge_vertices': [int(a), int(b)], 'max_bone_jump': round(bone_jump, 4),
+                'half_l1_jump': round(0.5 * l1_jump, 4), 'l1_jump': round(l1_jump, 4),
+                'shell_id': shell, 'shell_vertices': int(shell_sizes[shell]), 'midpoint_xyz': audit_xyz(mid),
+                'bones_a': {name: round(w, 3) for name, w in wa.items()},
+                'bones_b': {name: round(w, 3) for name, w in wb.items()},
+            }
+            if score > worst_score:
+                worst, worst_score = sample, score
+            if score > threshold:
+                marked.update((int(a), int(b)))
+                # Measure the largest actual loss/gain, even when both vertices share a dominant bone.
+                loss = min((name for name in changes if changes[name] > 0), key=lambda n: (-changes[n], n), default=None)
+                gain = min((name for name in changes if changes[name] < 0), key=lambda n: (changes[n], n), default=None)
+                pair = tuple(sorted((loss or '(unweighted)', gain or '(unweighted)')))
+                zone = audit_zone(mid, sites, lateral, front, head_span)
+                group = groups.setdefault((mesh.name, zone, pair), {'count': 0, 'score': -1.0})
+                group['count'] += 1
+                if score > group['score']:
+                    group.update(score=score, worst_edge=sample)
+        if not legacy_mesh:
             continue
-        mesh = obj.data
-        vg_names = [vg.name for vg in obj.vertex_groups]
-        valid_vg = {i for i, name in enumerate(vg_names) if name in deform_bones}
-        v_weights: list[dict[int, float]] = []
-        for v in mesh.vertices:
-            raw = {g.group: float(g.weight) for g in v.groups if g.group in valid_vg and g.weight > 1e-6}
-            total_w = sum(raw.values())
-            if total_w > 1e-6:
-                inv = 1.0 / total_w
-                v_weights.append({k: w * inv for k, w in raw.items()})
-            else:
-                v_weights.append({})
-
-        bm = bmesh.new()
-        try:
-            bm.from_mesh(mesh)
-            bm.verts.ensure_lookup_table()
-            bm.edges.ensure_lookup_table()
-
-            # Partition vertices into connected topological shells
-            n_verts = len(bm.verts)
-            shell_id = [-1] * n_verts
-            shell_sizes: list[int] = []
-            cur_shell = 0
-            for v in bm.verts:
-                if shell_id[v.index] != -1:
-                    continue
-                q = deque([v])
-                shell_id[v.index] = cur_shell
-                count = 0
-                while q:
-                    u = q.popleft()
-                    count += 1
-                    for e in u.link_edges:
-                        other = e.other_vert(u)
-                        if shell_id[other.index] == -1:
-                            shell_id[other.index] = cur_shell
-                            q.append(other)
-                shell_sizes.append(count)
-                cur_shell += 1
-
-            interior_checked = 0
-            cliff_count = 0
-            worst = None
-            mat_w = obj.matrix_world
-            for e in bm.edges:
-                if len(e.link_faces) < 2:
-                    continue
-                i0, i1 = e.verts[0].index, e.verts[1].index
-                if shell_id[i0] != shell_id[i1]:
-                    continue
-                interior_checked += 1
-                wa, wb = v_weights[i0], v_weights[i1]
-                if not wa and not wb:
-                    continue
-                keys = wa.keys() | wb.keys()
-                max_bone_jump = 0.0
-                l1_jump = 0.0
-                for k in keys:
-                    d = abs(wa.get(k, 0.0) - wb.get(k, 0.0))
-                    if d > max_bone_jump:
-                        max_bone_jump = d
-                    l1_jump += d
-                half_l1_jump = 0.5 * l1_jump
-                score = max(max_bone_jump, half_l1_jump)
-                if score > threshold:
-                    cliff_count += 1
-                if worst is None or score > worst["score"]:
-                    mid = mat_w @ ((e.verts[0].co + e.verts[1].co) * 0.5)
-                    worst = {
-                        "score": score,
-                        "mesh": obj.name,
-                        "max_bone_jump": round(max_bone_jump, 4),
-                        "half_l1_jump": round(half_l1_jump, 4),
-                        "l1_jump": round(l1_jump, 4),
-                        "shell_id": int(shell_id[i0]),
-                        "shell_vertices": int(shell_sizes[shell_id[i0]]),
-                        "midpoint_xyz": [round(float(mid.x), 4), round(float(mid.y), 4), round(float(mid.z), 4)],
-                        "bones_a": {vg_names[k]: round(w, 3) for k, w in sorted(wa.items(), key=lambda kv: -kv[1])[:4]},
-                        "bones_b": {vg_names[k]: round(w, 3) for k, w in sorted(wb.items(), key=lambda kv: -kv[1])[:4]},
-                    }
-        finally:
-            bm.free()
-
         total_cliffs += cliff_count
-        worst_clean = {k: v for k, v in worst.items() if k != "score"} if worst is not None else None
-        per_mesh[obj.name] = {
-            "shells": len(shell_sizes),
-            "interior_edges_checked": interior_checked,
-            "cliff_edges": cliff_count,
-            "cliff_ratio": round(cliff_count / max(interior_checked, 1), 6),
-            "worst_edge": worst_clean,
+        per_mesh[mesh.name] = {
+            'shells': len(shell_ids), 'interior_edges_checked': len(interior), 'cliff_edges': cliff_count,
+            'cliff_ratio': round(cliff_count / max(len(interior), 1), 6), 'worst_edge': worst,
         }
-        if worst is not None and (global_worst is None or worst["score"] > global_worst["score"]):
-            global_worst = worst
+        if worst_score > global_score:
+            global_worst, global_score = worst, worst_score
+    breakdown = [
+        {'mesh': mesh, 'zone': zone, 'bone_pair': list(pair), 'edge_count': row['count'],
+         'max_jump': round(row['score'], 6), 'worst_edge': row['worst_edge']}
+        for (mesh, zone, pair), row in sorted(groups.items(), key=lambda item: (-item[1]['count'], item[0]))
+    ]
+    return (
+        {'threshold': legacy_threshold, 'total_cliff_edges': total_cliffs, 'per_mesh': per_mesh, 'worst_edge': global_worst},
+        {'threshold': threshold, 'total_cliff_edges': sum(row['edge_count'] for row in breakdown), 'groups': breakdown},
+    )
 
-    return {
-        "threshold": threshold,
-        "total_cliff_edges": total_cliffs,
-        "per_mesh": per_mesh,
-        "worst_edge": {k: v for k, v in global_worst.items() if k != "score"} if global_worst is not None else None,
-    }
+
+def audit_spring_chains(armature, meshes, doc, parents, sites, front, head_span, report, highlights):
+    extensions = doc.get('extensions', {})
+    spring_bone = extensions.get('VRMC_springBone', {})
+    raw_springs = spring_bone.get('springs', [])
+    live_springs = armature.data.vrm_addon_extension.spring_bone1.springs
+    nodes = doc.get('nodes', [])
+    human = extensions.get('VRMC_vrm', {}).get('humanoid', {}).get('humanBones', {})
+    arm_nodes = {human[name]['node'] for name in ('leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand') if name in human}
+    groups = spring_bone.get('colliderGroups', [])
+    colliders = spring_bone.get('colliders', [])
+    drapery = {'sleeveforearm', 'skirt', 'pendant', 'hairornament'}
+    cos_limit = math.cos(math.radians(32.0))
+    coverage = {'secondary_chains': 0, 'weighted_vertices': 0, 'drapery_chains': 0,
+                'spring_bindings': 0, 'gravity_joints': 0, 'unweighted_chains': []}
+    chains, owners, families = {}, defaultdict(list), defaultdict(list)
+    thigh_span = float(np.mean([np.linalg.norm(sites[key] - sites['hips']) for key in ('lll', 'rll')]))
+    arm_spans = [np.linalg.norm(sites[side + 'la'] - sites[side + 'hand']) for side in ('l', 'r')
+                 if {side + 'la', side + 'hand'} <= sites.keys()]
+
+    for i, spring in enumerate(raw_springs):
+        name = spring.get('name') or f'spring[{i}]'
+        joints = spring.get('joints', [])
+        invalid_gravity = []
+        for index, joint in enumerate(joints[:-1]):
+            if joint.get('gravityPower', 0) <= 0:
+                continue
+            coverage['gravity_joints'] += 1
+            direction = joint.get('gravityDir', (0.0, -1.0, 0.0))
+            if (not isinstance(direction, (list, tuple)) or len(direction) != 3 or
+                    any(not isinstance(x, (int, float)) or not math.isfinite(x) for x in direction) or direction[1] >= 0):
+                invalid_gravity.append({'joint_index': index, 'gravity_dir_gltf': direction if finite(direction) else str(direction)})
+        if invalid_gravity:
+            report('error', 'spring_gravity_direction', {'spring': name, 'joints': invalid_gravity},
+                   'Set active gravity to a downward vector in glTF Y-up space and check the Blender-to-glTF conversion.')
+
+        first_node = joints[0].get('node') if joints else None
+        first_name = nodes[first_node].get('name', '') if type(first_node) is int and 0 <= first_node < len(nodes) else ''
+        label = name if name.startswith('SEC_') else first_name
+        if not label.startswith('SEC_'):
+            continue
+        family = label.split('_')[1].lower()
+        live = live_springs[i] if i < len(live_springs) else None
+        bones = [armature.data.bones.get(j.node.bone_name) for j in live.joints] if live else []
+        if (len(bones) != len(joints) or len(bones) < 2 or not all(bones) or
+                (spring.get('name') and live.vrm_name != name)):
+            report('error', 'secondary_chain_import', {'spring': name, 'exported_joints': len(joints)},
+                   'Resolve every exported spring joint to its imported armature bone before auditing the skin.')
+            continue
+        points = np.array([armature.matrix_world @ bone.head_local for bone in bones])
+        deltas = np.diff(points, axis=0)
+        lengths = np.linalg.norm(deltas, axis=1)
+        if np.any(lengths <= head_span * 1e-6):
+            report('error', 'degenerate_secondary_segment',
+                   {'spring': name, 'segments': np.flatnonzero(lengths <= head_span * 1e-6).tolist()},
+                   'Remove coincident joints and rebuild the chain through distinct points on its own part.')
+            continue
+        coverage['secondary_chains'] += 1
+        for bone in bones[:-1]:
+            owners[bone.name].append(i)
+        if bones[-1].name.startswith('SEC_'):
+            owners[bones[-1].name].append(i)
+
+        # Segment length and the simulated collision spheres give an independent
+        # scale for the tube. Long/tessellation-sparse chains do not gain radius
+        # proportional to their entire length.
+        hit = np.array([max(0.0, float(j.get('hitRadius', 0))) for j in joints[:-1]])
+        landmark_span = thigh_span if family in {'skirt', 'pendant'} else head_span
+        if family.startswith('sleeve') and arm_spans:
+            landmark_span = float(np.mean(arm_spans))
+        tube_core = np.maximum(2.0 * hit, np.clip(lengths, 0.12 * landmark_span, 0.35 * landmark_span))
+        chains[i] = (name, points, tube_core)
+        families[family].append(i)
+
+        if family in drapery:
+            coverage['drapery_chains'] += 1
+            directions = deltas / lengths[:, None]
+            down = -directions[:, 2]
+            bends = np.r_[1.0, np.einsum('ij,ij->i', directions[:-1], directions[1:])]
+            radial = points[0] - sites['hips']
+            radial[2] = 0.0
+            radial /= max(np.linalg.norm(radial), 1e-12)
+            radial_motion = directions @ radial
+            inward = radial_motion < -0.35
+            active = np.array([j.get('gravityPower', 0) > 0 for j in joints[:-1]])
+            # Constant outward flare is native to A-line garments. The physics
+            # risk is an inward bias, fold-back, or an abrupt near-horizontal turn.
+            off_axis = down < cos_limit
+            continuing_flare = (radial_motion > 0) & np.r_[False, radial_motion[:-1] > 0]
+            abrupt = (bends < cos_limit) & (~continuing_flare | (family == 'sleeveforearm'))
+            hooked = off_axis & ((inward & (family in {'sleeveforearm', 'skirt'})) | (down < 0.0))
+            for segment in np.flatnonzero(active & (abrupt | hooked)):
+                report('warning', 'drapery_rest_axis', {
+                    'spring': name, 'segment': int(segment), 'bone': bones[segment].name,
+                    'tilt_from_down_deg': round(math.degrees(math.acos(np.clip(down[segment], -1, 1))), 2),
+                    'bend_from_previous_deg': round(math.degrees(math.acos(np.clip(bends[segment], -1, 1))), 2),
+                    'start_xyz': audit_xyz(points[segment]), 'end_xyz': audit_xyz(points[segment + 1]),
+                    'inward': bool(inward[segment]),
+                }, 'Trace the rest axis on its own suspended shell and verify the settled drape with the limb lowered.')
+
+        if family != 'sideburn':
+            continue
+        chest = sites.get('chest', sites['hips'])
+        neck_z = sites.get('neck', sites['head'])[2]
+        chest_samples = []
+        for a, b in zip(points, points[1:]):
+            if max(a[2], b[2]) < sites['hips'][2] or min(a[2], b[2]) > neck_z:
+                continue
+            if a[2] != b[2]:
+                fractions = np.clip((np.array([sites['hips'][2], neck_z]) - a[2]) / (b[2] - a[2]), 0, 1)
+                chest_samples.extend(a + f * (b - a) for f in fractions)
+            else:
+                chest_samples.extend((a, b))
+        if not any((point - chest) @ front > 0.02 * head_span for point in chest_samples):
+            continue
+        bound = []
+        seen = set()
+        for group_index in spring.get('colliderGroups', []):
+            if type(group_index) is not int or not 0 <= group_index < len(groups):
+                continue
+            group = groups[group_index]
+            for index in group.get('colliders', []):
+                if type(index) is not int or not 0 <= index < len(colliders) or index in seen:
+                    continue
+                seen.add(index)
+                node = colliders[index].get('node')
+                ancestor = node
+                while ancestor is not None and ancestor not in arm_nodes:
+                    ancestor = parents.get(ancestor)
+                if ancestor in arm_nodes and type(node) is int and 0 <= node < len(nodes):
+                    bound.append({'group': group.get('name'), 'collider_index': index, 'node': nodes[node].get('name', node)})
+        coverage['spring_bindings'] += len(seen)
+        if bound:
+            report('warning', 'sideburn_collider_sandwich', {'spring': name, 'forearm_hand_colliders': bound},
+                   'Exclude forearm/hand backing from the front-chest lock. Probe hands crossing the chest with its torso colliders active.')
+
+    # Pleat/lock arrays intentionally share weight near adjacent axes. Measure
+    # spacing on the rig so a broad flare gets proportionate radial support.
+    for family in ('skirt', 'bobhair'):
+        neighbors = families[family]
+        if len(neighbors) < 2:
+            continue
+        for index in neighbors:
+            _, points, core = chains[index]
+            mids = (points[:-1] + points[1:]) * 0.5
+            distances = [audit_polyline(mids, chains[other][1])[0] for other in neighbors if other != index]
+            nearest = np.minimum.reduce(distances)
+            core[:] = np.maximum(core, 0.55 * nearest)
+
+    evaluated_chains = set()
+    for mesh in meshes:
+        samples, unbound = defaultdict(list), {}
+        for vertex, weights in enumerate(mesh.weights):
+            influence = defaultdict(float)
+            for bone, weight in weights.items():
+                if weight > 0.15 and bone.startswith('SEC_') and bone not in owners:
+                    unbound.setdefault(bone, vertex)
+                for index in owners.get(bone, ()):
+                    influence[index] += weight
+            for index, weight in influence.items():
+                if weight > 0.15:
+                    samples[index].append((vertex, weight))
+        if unbound:
+            report('warning', 'unbound_secondary_skinning', {'mesh': mesh.name, 'bone_sample_vertices': unbound},
+                   'Check whether these secondary groups lost their exported SpringBone chain or were deliberately authored as rigid attachments.')
+        for index, weighted in samples.items():
+            name, points, tube_core = chains[index]
+            evaluated_chains.add(index)
+            coverage['weighted_vertices'] += len(weighted)
+            vertices = np.asarray([vertex for vertex, _ in weighted], dtype=np.int32)
+            distances, segments = audit_polyline(mesh.points[vertices], points)
+            limits = 1.5 * tube_core
+            if 'sleeveforearm' in name.lower():
+                limits = np.maximum(limits, 0.175)
+            # Enlarge around supported core samples only. A wholly misplaced
+            # island cannot bootstrap its own outliers into the fitted envelope.
+            for segment in range(len(limits)):
+                core = distances[(segments == segment) & (distances <= tube_core[segment])]
+                if core.size:
+                    limits[segment] = max(limits[segment], 2.0 * float(np.median(core)))
+            ratio = distances / limits[segments]
+            outside = ratio > 1.0
+            if outside.any():
+                highlights[mesh.name].update(vertices[outside].tolist())
+                worst = int(np.argmax(ratio))
+                vertex, weight = weighted[worst]
+                report('warning', 'secondary_chain_reach', {
+                    'spring': name, 'mesh': mesh.name, 'vertices_outside': int(outside.sum()),
+                    'vertex': vertex, 'chain_weight': round(weight, 4), 'segment': int(segments[worst]),
+                    'component': int(mesh.topology()[2][vertex]),
+                    'vertex_xyz': audit_xyz(mesh.points[vertex]), 'distance_m': round(float(distances[worst]), 6),
+                    'envelope_m': round(float(limits[segments[worst]]), 6),
+                }, 'Inspect the sampled vertex shell and competing domains. Refit or reassign on the owning surface before normalizing weights.')
+    coverage['unweighted_chains'] = [chains[i][0] for i in sorted(chains.keys() - evaluated_chains)]
+    return coverage
+
+
+def audit_cross_limb(meshes, humanoid, sites, lateral, report):
+    sides = ('l', 'r')
+    ankle_mid = 0.5 * (sites['lfoot'] + sites['rfoot'])
+    signed_span = (sites['lfoot'] - sites['rfoot']) @ lateral
+    if signed_span < 0.0:
+        lateral = -lateral
+    span = abs(signed_span)
+    knee_z = min(sites[side + 'll'][2] for side in sides)
+    shin = min(np.linalg.norm(sites[side + 'll'] - sites[side + 'foot']) for side in sides)
+    distal_z = max(sites[side + 'foot'][2] for side in sides) + 0.20 * shin
+    leg_names = [{humanoid[side + key].name for key in ('ul', 'll', 'foot', 'toes') if humanoid.get(side + key)} for side in sides]
+    foot_names = [{humanoid[side + key].name for key in ('foot', 'toes') if humanoid.get(side + key)} for side in sides]
+    axes = [np.array([sites[side + 'll'], sites[side + 'foot'], sites.get(side + 'toes', sites[side + 'foot'])]) for side in sides]
+    coverage = {'shells_with_leg_weights': 0, 'assigned_shells': 0, 'ambiguous_shells': 0,
+                'shells_without_leg_ownership': 0, 'distal_shells': 0}
+    if min(span, shin) <= 1e-8:
+        report('error', 'degenerate_leg_landmarks', {'ankle_span_m': float(span), 'shin_length_m': float(shin)},
+               'Restore distinct knee and ankle landmarks before determining geometric side.')
+        return coverage
+    for mesh in meshes:
+        below = mesh.points[:, 2] < knee_z
+        if not below.any():
+            continue
+        edges, _, _ = mesh.topology()
+        low_edges = edges[below[edges].all(axis=1)]
+        low_ids = np.unique(low_edges)
+        if not len(low_ids):
+            continue
+        totals = np.array([[sum(mesh.weights[i].get(bone, 0.0) for bone in names) for names in leg_names] for i in low_ids])
+        if not np.any(totals > 0.05):
+            continue
+        points = mesh.points[low_ids]
+        coords = (points - ankle_mid) @ lateral
+        distances = np.column_stack([audit_polyline(points, axis)[0] for axis in axes])
+        # Seeds are confidently closer to one limb's knee/ankle/toe axis, away
+        # from the sagittal bisector. The shell, not each vertex's sign, owns the side.
+        core = np.column_stack((coords > 0.22 * span, coords < -0.22 * span))
+        core &= (distances[:, ::-1] - distances) > 0.20 * span
+        compact_edges = np.searchsorted(low_ids, low_edges)
+        labels = audit_components(len(low_ids), compact_edges)
+        order = np.argsort(labels, kind='stable')
+        ranges = np.flatnonzero(np.diff(labels[order])) + 1
+        for local in np.split(order, ranges):
+            if not np.any(totals[local] > 0.05):
+                continue
+            coverage['shells_with_leg_weights'] += 1
+            if not np.any(totals[local].sum(axis=1) > 0.50):
+                coverage['shells_without_leg_ownership'] += 1
+                continue
+            votes = core[local].sum(axis=0)
+            side = int(np.argmax(votes))
+            if not votes[side] or votes[side] < 4 * votes[1 - side]:
+                coverage['ambiguous_shells'] += 1
+                continue
+            coverage['assigned_shells'] += 1
+            opposite = totals[local, 1 - side]
+            contaminated = opposite > 0.05 + 1e-7
+            if contaminated.any():
+                sample = local[int(np.argmax(opposite))]
+                vertex = int(low_ids[sample])
+                report('error', 'cross_limb_skin_weights', {
+                    'mesh': mesh.name, 'component': int(low_ids[labels[sample]]), 'side': ('left', 'right')[side],
+                    'vertices': int(contaminated.sum()), 'vertex': vertex, 'vertex_xyz': audit_xyz(mesh.points[vertex]),
+                    'opposite_weight': round(float(totals[sample, 1 - side]), 6), 'weights': mesh.weights[vertex],
+                }, 'Assign the connected leg or shoe shell to its landmark-defined limb, then transfer/normalize only within that domain.')
+
+        # Seed the anatomical feet, then look for a connecting path anywhere
+        # below the knees. Pants joined above the knees remain separate here.
+        distal = points[:, 2] < distal_z
+        support = []
+        for side in range(2):
+            seeds = np.flatnonzero(distal & core[:, side] & (distances[:, side] < max(0.70 * span, 0.15 * shin)))
+            support.append({int(labels[j]): int(j) for j in seeds
+                            if sum(mesh.weights[low_ids[j]].get(bone, 0.0) for bone in foot_names[side]) > 0.5})
+        coverage['distal_shells'] += len(support[0].keys() | support[1].keys())
+        crossing_edges = compact_edges[np.prod(coords[compact_edges], axis=1) <= 0]
+        for component in sorted(support[0].keys() & support[1].keys()):
+            crossings = crossing_edges[labels[crossing_edges[:, 0]] == component]
+            report('error', 'shoe_gap_topology_bridge', {
+                'mesh': mesh.name, 'component': int(low_ids[component]), 'crossing_edges': len(crossings),
+                'edge_vertices': low_ids[crossings[:4]].tolist(),
+                'foot_core_vertices': [int(low_ids[seed[component]]) for seed in support],
+            }, 'Trace the connected path between both foot cores. Remove only the joining geometry and recheck each intact shoe shell.')
+    return coverage
+
+
+def audit_face_expressions(armature, meshes, doc, sites, head_span, spec, report):
+    """Validate serialized bindings and sum their real per-vertex morph deltas."""
+    expressions = doc.get('extensions', {}).get('VRMC_vrm', {}).get('expressions', {})
+    live = armature.data.vrm_addon_extension.vrm1.expressions
+    live_presets = live.preset.name_to_expression_dict()
+    live_custom = {item.custom_name: item for item in live.custom}
+    models = {mesh.name: mesh for mesh in meshes}
+    faces = [mesh for mesh in meshes if is_face_mesh(mesh.obj) and mesh.mesh.shape_keys]
+    native = {key.name for mesh in faces for key in mesh.mesh.shape_keys.key_blocks if key.name.startswith('Fcl_')}
+    coverage = {'face_meshes_with_keys': len(faces), 'expressions_checked': 0, 'neutral_blink_comparisons': 0}
+    eye_span = np.linalg.norm(sites['leye'] - sites['reye']) if {'leye', 'reye'} <= sites.keys() else 0.35 * head_span
+    face_scale = max(float(eye_span), 0.15 * head_span)
+    epsilon = 1e-6 * face_scale
+    basis_cache, delta_cache = {}, {}
+    face_names = {mesh.name for mesh in faces}
+    presets, customs = {}, {}
+
+    def delta(mesh, key):
+        token = (mesh.name, key.name)
+        if token not in delta_cache:
+            if mesh.name not in basis_cache:
+                basis_cache[mesh.name] = mesh.world_points(mesh.mesh.shape_keys.reference_key.data)
+            delta_cache[token] = mesh.world_points(key.data) - basis_cache[mesh.name]
+        return delta_cache[token]
+
+    for category, runtime, previews in (('preset', live_presets, presets), ('custom', live_custom, customs)):
+        for name, expr in expressions.get(category, {}).items():
+            controller = runtime.get(name)
+            live_binds = controller.morph_target_binds if controller is not None else ()
+            drives = []
+            for i, bind in enumerate(expr.get('morphTargetBinds', [])):
+                node, index, weight = bind.get('node'), bind.get('index'), bind.get('weight')
+                nodes = doc.get('nodes', [])
+                mesh_index = nodes[node].get('mesh') if type(node) is int and 0 <= node < len(nodes) else None
+                raw_meshes = doc.get('meshes', [])
+                primitives = raw_meshes[mesh_index].get('primitives', []) if type(mesh_index) is int and 0 <= mesh_index < len(raw_meshes) else []
+                imported = live_binds[i] if i < len(live_binds) else None
+                model = models.get(imported.node.mesh_object_name) if imported else None
+                keys = model.mesh.shape_keys.key_blocks if model and model.mesh.shape_keys else None
+                key = keys.get(imported.index) if keys is not None else None
+                valid = (type(index) is int and index >= 0 and primitives and
+                         all(index < len(primitive.get('targets', [])) for primitive in primitives) and
+                         isinstance(weight, (float, int)) and 0 <= weight <= 1 and
+                         key is not None and keys.find(key.name) == index + 1)
+                if not valid:
+                    report('error', 'invalid_expression_bind', {'category': category, 'expression': name, 'bind_index': i,
+                           'node': node, 'target_index': index, 'weight': weight if finite(weight) else str(weight)},
+                           'Restore the intended exported morph target and verify that a fresh import resolves the same mesh and key index.')
+                elif weight > 0.0:
+                    drives.append((model, key, float(weight)))
+            # Keep bindings to makeup/accessory meshes for the expression strip.
+            previews[name] = drives
+            if not drives:
+                continue
+            coverage['expressions_checked'] += 1
+            per_face = defaultdict(list)
+            for model, key, weight in drives:
+                if model.name in face_names:
+                    per_face[model.name].append((key, weight))
+            for mesh_name, targets in per_face.items():
+                mesh = models[mesh_name]
+                parts = [delta(mesh, key) for key, _ in targets]
+                if not all(np.isfinite(part).all() for part in parts):
+                    report('error', 'nonfinite_expression_target', {'expression': name, 'mesh': mesh_name,
+                           'keys': [key.name for key, _ in targets]}, 'Repair the offending shape-key coordinates and export again.')
+                    continue
+                composed = sum(part * weight for part, (_, weight) in zip(parts, targets))
+                motion = np.linalg.norm(composed, axis=1)
+                keys = [key.name for key, _ in targets]
+                if motion.max() <= epsilon:
+                    if name.lower() != 'neutral' and not (expr.get('materialColorBinds') or expr.get('textureTransformBinds')):
+                        report('warning', 'degenerate_expression', {'expression': name, 'mesh': mesh_name, 'keys': keys},
+                               'Replace zero or cancelling bindings with an effective facial target and preview the complete expression.')
+                    continue
+                if len(parts) > 1:
+                    strongest = np.maximum.reduce([np.linalg.norm(part, axis=1) for part in parts])
+                    stacked = (motion > 1.50 * strongest) & (motion > 0.15 * face_scale)
+                    if stacked.any():
+                        vertex = int(np.argmax(np.where(stacked, motion, 0)))
+                        report('warning', 'expression_layer_overshoot', {'expression': name, 'mesh': mesh_name, 'keys': keys,
+                               'vertex': vertex, 'vertices': int(stacked.sum()),
+                               'relative_to_largest_target': round(float(motion[vertex] / strongest[vertex]), 4)},
+                               'Isolate facial channels and compare the summed expression against each full target in the affected region.')
+                edges, _, _ = mesh.topology()
+                if not len(edges):
+                    continue
+                left, right = edges.T
+                rest_edges = basis_cache[mesh_name][left] - basis_cache[mesh_name][right]
+                rest_len = np.linalg.norm(rest_edges, axis=1)
+                gradient = composed[left] - composed[right]
+                posed_len = np.linalg.norm(rest_edges + gradient, axis=1)
+                # A rigid translation or normal VRoid eyelid/lip opening (4-5x) cannot trigger a
+                # spike. Require a large absolute motion AND an extreme torn-edge stretch (>7.5x).
+                spikes = ((rest_len > epsilon) & (posed_len > 7.5 * rest_len) &
+                          (np.linalg.norm(gradient, axis=1) > 0.14 * face_scale) &
+                          (np.maximum(motion[left], motion[right]) > 0.55 * face_scale))
+                if spikes.any():
+                    strain = np.divide(posed_len, rest_len, out=np.zeros_like(rest_len), where=spikes)
+                    edge = int(np.argmax(strain))
+                    report('warning', 'expression_displacement_spike', {'expression': name, 'mesh': mesh_name, 'keys': keys,
+                           'edges': int(spikes.sum()), 'edge_vertices': edges[edge].tolist(),
+                           'rest_length_m': round(float(rest_len[edge]), 6), 'posed_length_m': round(float(posed_len[edge]), 6),
+                           'edge_stretch_ratio': round(float(strain[edge]), 4)},
+                           'Inspect this edge on Basis and at full expression weight. Repair its deltas or remove the conflicting bind.')
+
+    for name, key in (('blink', 'Fcl_EYE_Close'), ('happy', 'Fcl_ALL_Joy'), ('surprised', 'Fcl_ALL_Surprised')):
+        exported = expressions.get('preset', {}).get(name, {})
+        if key in native and not (presets.get(name) or exported.get('materialColorBinds') or exported.get('textureTransformBinds')):
+            report('warning', 'missing_face_expression_driver', {'expression': name, 'available_native_key': key},
+                   'Bind the available facial target to its intended VRM preset when that action is part of the performance.')
+    configured = spec.get('vrm_expressions') or {}
+    if configured.get('enabled', True) and faces:
+        for name, definition in (configured.get('custom') or {}).items():
+            requested = {key for key, weight in (definition.get('binds') or {}).items() if float(weight) > 0}
+            missing = requested - {key.name for model, key, _ in customs.get(name, []) if model.name in face_names}
+            if missing:
+                report('error', 'missing_spec_expression_target', {'expression': name, 'missing_keys': sorted(missing)},
+                       'Resolve the declared Face keys and re-export the spec so the intended binds survive import.')
+
+    # Closure correlated with the inverse of an authored neutral displacement
+    # is observable drift. The original Basis cannot be reconstructed if all
+    # keys, including the neutral reference, were re-authored together.
+    for mesh in faces:
+        keys = mesh.mesh.shape_keys.key_blocks
+        close_key = keys.get('Fcl_EYE_Close')
+        if close_key is None:
+            continue
+        close = delta(mesh, close_key)
+        neutral_binds = [(key, weight) for model, key, weight in presets.get('neutral', []) if model.name == mesh.name]
+        if not neutral_binds:
+            neutral_key = keys.get('Fcl_ALL_Neutral')
+            if neutral_key is not None:
+                neutral_binds = [(neutral_key, 1.0)]
+        if not neutral_binds:
+            continue
+        neutral = sum(delta(mesh, key) * weight for key, weight in neutral_binds)
+        magnitude = np.linalg.norm(close, axis=1)
+        mask = magnitude > max(epsilon, 0.20 * magnitude.max())
+        closing, reopening = close[mask].ravel(), neutral[mask].ravel()
+        if not len(closing) or np.linalg.norm(reopening) <= epsilon:
+            continue
+        coverage['neutral_blink_comparisons'] += 1
+        dot = -float(closing @ reopening)
+        projection = dot / float(closing @ closing)
+        similarity = dot / (np.linalg.norm(closing) * np.linalg.norm(reopening))
+        if projection > 0.10 and similarity > 0.90:
+            report('warning', 'blink_neutral_drift', {'mesh': mesh.name, 'close_key': close_key.name,
+                   'neutral_keys': [key.name for key, _ in neutral_binds], 'sample_vertices': int(mask.sum()),
+                   'reopening_in_close_units': round(projection, 4), 'inverse_direction_similarity': round(float(similarity), 4)},
+                   'Compare Basis, authored neutral and full blink against the sculpted eyes. Remove unintended eyelid offsets from the Basis and retest the bind.')
+
+    wink = next((binds for name, binds in customs.items() if ''.join(c for c in name.lower() if c.isalpha()) in {'winkleft', 'winkl'} and binds), [])
+    previews = [('Neutral', []), ('Blink', presets.get('blink', [])),
+                ('Wink (L)', wink or presets.get('blinkLeft', [])),
+                ('Happy / Joy', presets.get('happy', [])), ('Surprised', presets.get('surprised', [])), ('Aa', presets.get('aa', []))]
+    return coverage, previews
+
+
+def audit_dangling_islands(meshes, humanoid, sites, lateral, head_span, spec, report):
+    physics = spec.get('physics_spec') or {}
+    neck = sites.get('neck', sites['head'])
+    hips = sites['hips']
+    thigh_span = float(np.mean([np.linalg.norm(sites[key] - hips) for key in ('lll', 'rll')]))
+    side_roles = [('l', 'left sleeve'), ('r', 'right sleeve')]
+    head_roles = {humanoid['head'].name: 'temple'}
+    cloth_roles = {humanoid['hips'].name: 'skirt'}
+    scales = {'temple': head_span, 'skirt': thigh_span}
+    axes = {}
+    for side, label in side_roles:
+        if side + 'la' not in sites or side + 'hand' not in sites:
+            continue
+        axes[label] = np.array([sites[side + 'la'], sites[side + 'hand']])
+        scales[label] = float(np.linalg.norm(np.diff(axes[label], axis=0)))
+        for key in ('ua', 'la', 'hand'):
+            if humanoid.get(side + key):
+                cloth_roles[humanoid[side + key].name] = label
+
+    candidates, hosts = defaultdict(list), defaultdict(list)
+    coverage = {'attachment_shells_checked': 0, 'clusters_with_free_drop': 0}
+    for mesh in meshes:
+        if is_face_mesh(mesh.obj):
+            hosts['hair'].append(mesh.points)
+        scope = 'hair' if mesh.module in {'hair_ears', 'hair_wig'} else 'cloth' if mesh.module == 'outfit_body' else None
+        if scope is None:
+            continue
+        if scope == 'hair' and (physics.get('hair_ornaments') or {}).get('enabled') is False:
+            continue
+        edges, _, labels = mesh.topology()
+        surface_ids = np.unique(edges)
+        order = surface_ids[np.argsort(labels[surface_ids], kind='stable')]
+        splits = np.flatnonzero(np.diff(labels[order])) + 1
+        support = np.ones(len(mesh.points), dtype=bool)
+        for island in np.split(order, splits):
+            if not len(island):
+                continue
+            coverage['attachment_shells_checked'] += 1
+            weights = mesh.weights[island[0]]
+            if len(weights) != 1:
+                continue
+            bone = next(iter(weights))
+            role = (head_roles if scope == 'hair' else cloth_roles).get(bone)
+            if role is None or (role == 'skirt' and (physics.get('skirt_pendants') or {}).get('enabled') is False):
+                continue
+            scale = scales[role]
+            xyz = mesh.points[island]
+            lo, hi = xyz.min(axis=0), xyz.max(axis=0)
+            center = (lo + hi) * 0.5
+            top = xyz[xyz[:, 2] == hi[2]][0]
+            footprint = np.linalg.norm((hi - lo)[:2])
+            if footprint > 0.48 * scale or (hi - lo).max() < 0.015 * scale:
+                continue
+            if role == 'temple':
+                in_zone = neck[2] - 0.12 * scale < top[2] < sites['head'][2] + 0.85 * scale
+                in_zone &= abs((center - sites['head']) @ lateral) > 0.18 * scale
+            elif role == 'skirt':
+                in_zone = abs(top[2] - hips[2]) < 0.65 * scale and np.linalg.norm((center - hips)[:2]) < scale
+            else:
+                in_zone = audit_polyline(top[None, :], axes[role])[0][0] < 0.55 * scale
+            if not in_zone or not all(mesh.weights[i].get(bone, 0.0) >= 1 - 1e-6 for i in island):
+                continue
+            support[island] = False
+            candidates[(scope, mesh.name, role, bone)].append((island, lo, hi, center))
+        hosts[scope].append(mesh.points[surface_ids[support[surface_ids]]])
+
+    trees = {}
+    for (scope, mesh_name, role, bone), islands in candidates.items():
+        if scope not in trees:
+            points = np.concatenate(hosts[scope])
+            host = KDTree(len(points)) if len(points) else None
+            if host is not None:
+                for i, point in enumerate(points):
+                    host.insert(point, i)
+                host.balance()
+            trees[scope] = host
+        host = trees[scope]
+        if host is None:
+            continue
+        mesh = next(item for item in meshes if item.name == mesh_name)
+        scale = scales[role]
+        island_tree = KDTree(len(islands))
+        for i, (_, _, _, center) in enumerate(islands):
+            island_tree.insert(center, i)
+        island_tree.balance()
+        down, up = {}, {}
+        for i, (_, lo, hi, center) in enumerate(islands):
+            for _, j, _ in island_tree.find_range(center, 0.75 * scale):
+                _, lower_lo, lower_hi, lower_center = islands[j]
+                gap = lo[2] - lower_hi[2]
+                lateral_gap = np.linalg.norm(np.maximum(np.maximum(lo[:2] - lower_hi[:2], lower_lo[:2] - hi[:2]), 0))
+                if lower_center[2] >= center[2] or not -0.04 * scale <= gap <= 0.10 * scale or lateral_gap > 0.05 * scale:
+                    continue
+                distance = math.hypot(max(0, gap), lateral_gap)
+                down[i] = min(down.get(i, (math.inf, j)), (distance, j))
+                up[j] = min(up.get(j, (math.inf, i)), (distance, i))
+        # Link only mutually nearest vertical neighbors. A horizontally nearby
+        # independent earring or buckle does not extend the measured drop.
+        links = {i: j for i, (_, j) in down.items() if up[j][1] == i}
+        roots = set(range(len(islands))) - set(links.values())
+        for root in sorted(roots):
+            cluster = [root]
+            while cluster[-1] in links:
+                cluster.append(links[cluster[-1]])
+            ids = np.concatenate([islands[i][0] for i in cluster])
+            xyz = mesh.points[ids]
+            lo, hi = xyz.min(axis=0), xyz.max(axis=0)
+            drop = hi[2] - lo[2]
+            if drop < (0.24 if role == 'temple' else 0.19 if role == 'skirt' else 0.30) * scale:
+                continue
+            if np.linalg.norm((hi - lo)[:2]) > min(0.85 * drop, 0.48 * scale):
+                continue
+            top_gap = min(host.find(point)[2] for point in xyz[xyz[:, 2] >= hi[2] - 0.15 * drop])
+            tip_gap = min(host.find(point)[2] for point in xyz[xyz[:, 2] <= lo[2] + 0.15 * drop])
+            if top_gap > 0.13 * scale or tip_gap <= top_gap + 0.06 * scale:
+                continue
+            coverage['clusters_with_free_drop'] += 1
+            report('warning', 'unrigged_dangling_island', {
+                'mesh': mesh.name, 'zone': role, 'rigid_bone': bone,
+                'sample_vertices_by_island': [int(islands[i][0][0]) for i in cluster],
+                'vertex_count': int(len(ids)), 'drop_m': round(float(drop), 6), 'landmark_scale_m': round(scale, 6),
+                'top_gap_m': round(float(top_gap), 6), 'tip_gap_m': round(float(tip_gap), 6),
+                'top_xyz': audit_xyz(xyz[np.argmax(xyz[:, 2])]), 'tip_xyz': audit_xyz(xyz[np.argmin(xyz[:, 2])]),
+            }, 'Confirm the visible suspension and intended mobility. Fit a local hinge or chain and keep rigid weights inside each bead or charm.')
+    return coverage
+
+
+def audit_rig_anomalies(armature, objects, doc, parents, sanity, spec):
+    """Run once in rest state immediately after fresh import. No render or pose mutation."""
+    findings, coverage = [], {}
+    highlights = {'reach': defaultdict(set), 'cliff': {}}
+    bones = {bone.name for bone in armature.data.bones}
+    meshes = [RigAuditMesh(obj, bones) for obj in objects
+              if obj.type == 'MESH' and len(obj.data.vertices)]
+
+    def report(severity, anomaly_class, evidence, remediation_hint):
+        findings.append({'severity': severity, 'anomaly_class': anomaly_class, 'evidence': evidence,
+                         'remediation_hint': remediation_hint})
+
+    humanoid, sites, lateral, front, head_span = audit_landmarks(armature, meshes)
+    required = {'head', 'hips', 'lll', 'rll', 'lfoot', 'rfoot'}
+    previews = []
+    breakdown = {'threshold': 0.45, 'total_cliff_edges': 0, 'groups': []}
+    cliffs = {'threshold': 0.50, 'total_cliff_edges': 0, 'per_mesh': {}, 'worst_edge': None}
+    if not required <= sites.keys() or head_span <= 0 or not np.any(lateral):
+        report('error', 'missing_audit_landmarks', {'missing': sorted(required - sites.keys()),
+               'head_span_m': head_span, 'lateral_axis': audit_xyz(lateral)},
+               'Resolve required humanoid landmarks and a nondegenerate left/right axis on the fresh import.')
+    else:
+        coverage['springs'] = audit_spring_chains(armature, meshes, doc, parents, sites, front, head_span, report, highlights['reach'])
+        coverage['cross_limb'] = audit_cross_limb(meshes, humanoid, sites, lateral, report)
+        coverage['expressions'], previews = audit_face_expressions(armature, meshes, doc, sites, head_span, spec, report)
+        coverage['dangling_islands'] = audit_dangling_islands(meshes, humanoid, sites, lateral, head_span, spec, report)
+        cliffs, breakdown = evaluate_mesh_weight_cliff_edges(meshes, sites, lateral, front, head_span, highlights['cliff'])
+    coverage['collider_rest'] = {'samples_checked': sanity['collider_rest_samples_checked'],
+                                 'min_clearance_m': sanity['rest_min_clearance_m']}
+    if sanity['rest_overlap'] > 1e-5:
+        report('error', 'spring_collider_rest_overlap', {'max_overlap_m': sanity['rest_overlap'],
+               'worst_contacts': sanity['rest_overlap_details']},
+               'Refit the bound sphere or capsule to its backing surface. Check each simulated tip and the root-inclusive rest margin.')
+    if breakdown['groups']:
+        report('info', 'weight_cliff_breakdown', {'edge_count': breakdown['total_cliff_edges'],
+               'groups': len(breakdown['groups'])},
+               'Locate the strongest edges by bone pair and anatomical zone. Stress the relevant joints to distinguish a designed seam from a weight discontinuity.')
+    counts = {severity: sum(row['severity'] == severity for row in findings) for severity in ('error', 'warning', 'info')}
+    status = 'fail' if counts['error'] else 'review' if counts['warning'] else 'no_findings'
+    result = {'status': status, 'severity_counts': counts, 'coverage': coverage,
+              'findings': findings, 'weight_cliff_breakdown': breakdown}
+    return result, cliffs, (meshes, highlights, humanoid, sites, lateral, front, head_span, previews)
+
+
+AUDIT_PALETTE = {
+    'Head': '#cfdae5', 'Ear L': '#fa3ccb', 'Ear R': '#fb862d', 'Ahoge': '#baff29',
+    'Hair ornament': '#ffbb36', 'Sideburn': '#18f4f1', 'Bob hair': '#3667ff',
+    'Bangs': '#a0aaff', 'Braid': '#3958c2', 'Arm / sleeve L': '#00d67e',
+    'Arm / sleeve R': '#fff23b', 'Skirt': '#b04cff', 'Leg L': '#ff463b',
+    'Leg R': '#47baff', 'Tail': '#0bb19a', 'Pendant': '#ffa1dc',
+    'Other spring': '#af8a73', 'Trunk / other': '#677890', 'Shared collider': '#cbd5e1',
+    'Weight cliff': '#ffffff', 'Reach outlier': '#ff0052',
+}
+
+
+def audit_bone_domains(armature, humanoid):
+    explicit = {bone.name: 'Head' for key, bone in humanoid.items() if bone and key in {'head', 'leye', 'reye'}}
+    for side in ('l', 'r'):
+        for kind, domain in (('ua', 'Arm / sleeve'), ('la', 'Arm / sleeve'), ('hand', 'Arm / sleeve'),
+                             ('ul', 'Leg'), ('ll', 'Leg'), ('foot', 'Leg'), ('toes', 'Leg')):
+            if humanoid.get(side + kind):
+                explicit[humanoid[side + kind].name] = f'{domain} {side.upper()}'
+    families = {'ahoge': 'Ahoge', 'hairornament': 'Hair ornament', 'hairclip': 'Hair ornament',
+                'sideburn': 'Sideburn', 'bobhair': 'Bob hair', 'bangs': 'Bangs', 'braid': 'Braid',
+                'skirt': 'Skirt', 'tail': 'Tail', 'pendant': 'Pendant'}
+    domains = {}
+    for bone in armature.data.bones:
+        ancestor = bone
+        domain = 'Trunk / other'
+        while ancestor:
+            tokens = ancestor.name.casefold().split('_')
+            if ancestor.name in explicit:
+                domain = explicit[ancestor.name]
+                break
+            if len(tokens) > 1 and tokens[0] == 'sec':
+                family = tokens[1]
+                side = next((token.upper() for token in tokens[2:] if token in {'l', 'r', 'left', 'right'}), '')[:1]
+                if not side and (family == 'ear' or family.startswith('sleeve')):
+                    limb = ancestor.parent
+                    while limb and limb.name not in explicit:
+                        limb = limb.parent
+                    side = explicit.get(limb.name, '')[-1:] if limb else ''
+                if family == 'ear' and side in {'L', 'R'}:
+                    domain = f'Ear {side}'
+                elif family.startswith('sleeve') and side in {'L', 'R'}:
+                    domain = f'Arm / sleeve {side}'
+                else:
+                    domain = families.get(family, 'Other spring')
+                break
+            ancestor = ancestor.parent
+        domains[bone.name] = domain
+    return domains
+
+
+def diagnostic_emission(name, color=None, attribute=None, opacity=1.0):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    tree = mat.node_tree
+    tree.nodes.clear()
+    out = tree.nodes.new('ShaderNodeOutputMaterial')
+    emission = tree.nodes.new('ShaderNodeEmission')
+    if color is not None:
+        emission.inputs['Color'].default_value = (*color, 1)
+    if attribute is not None:
+        attrs = tree.nodes.new('ShaderNodeAttribute')
+        attrs.attribute_name = attribute
+        tree.links.new(attrs.outputs['Color'], emission.inputs['Color'])
+    surface = emission.outputs[0]
+    if opacity < 1.0:
+        transparent = tree.nodes.new('ShaderNodeBsdfTransparent')
+        mix = tree.nodes.new('ShaderNodeMixShader')
+        mix.inputs[0].default_value = opacity
+        tree.links.new(transparent.outputs[0], mix.inputs[1])
+        tree.links.new(surface, mix.inputs[2])
+        surface = mix.outputs[0]
+        if hasattr(mat, 'surface_render_method'):
+            mat.surface_render_method = 'DITHERED'
+        else:
+            mat.blend_method = 'BLEND'
+    tree.links.new(surface, out.inputs['Surface'])
+    return mat
+
+
+def diagnostic_tube(geometry, start, end, radius, sides=8):
+    verts, faces = geometry
+    start, end = Vector(start), Vector(end)
+    axis = end - start
+    if axis.length_squared < 1e-16:
+        return
+    u = axis.orthogonal().normalized() * radius
+    v = axis.normalized().cross(u)
+    offsets = [u * math.cos(t * math.tau / sides) + v * math.sin(t * math.tau / sides) for t in range(sides)]
+    first = len(verts)
+    verts.extend(point + offset for point in (start, end) for offset in offsets)
+    for k in range(sides):
+        n = (k + 1) % sides
+        faces.append((first + k, first + n, first + sides + n, first + sides + k))
+
+
+def diagnostic_sphere(geometry, center, radius, line_radius=None):
+    if radius <= 0.0:
+        return
+    center = Vector(center)
+    # Three great circles show collider size without hiding the chain axes.
+    if line_radius is not None:
+        for u, v in ((0, 1), (1, 2), (2, 0)):
+            ring = []
+            for k in range(24):
+                a = k * math.tau / 24
+                point = center.copy()
+                point[u] += radius * math.cos(a)
+                point[v] += radius * math.sin(a)
+                ring.append(point)
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                diagnostic_tube(geometry, a, b, line_radius, sides=5)
+        return
+    verts, faces = geometry
+    first = len(verts)
+    verts.extend(center + Vector((radius * math.cos(k * math.pi / 4), radius * math.sin(k * math.pi / 4), 0)) for k in range(8))
+    verts.extend((center + Vector((0, 0, radius)), center - Vector((0, 0, radius))))
+    for k in range(8):
+        n = (k + 1) % 8
+        faces.append((first + k, first + n, first + 8))
+        faces.append((first + n, first + k, first + 9))
+
+
+def make_audit_xray(scene, armature, domains, palette, height):
+    colliders, groups = collect_live_spring_colliders(armature)
+    geometry = defaultdict(lambda: ([], []))
+    collider_domains = defaultdict(set)
+    for spring in armature.data.vrm_addon_extension.spring_bone1.springs:
+        bones = [armature.data.bones.get(joint.node.bone_name) for joint in spring.joints]
+        if len(bones) < 2 or not all(bones):
+            continue
+        if not (spring.vrm_name.startswith('SEC_') or bones[0].name.startswith('SEC_')):
+            continue
+        domain = domains.get(bones[0].name, 'Other spring')
+        points = [armature.matrix_world @ bone.head_local for bone in bones]
+        for i, point in enumerate(points):
+            diagnostic_sphere(geometry[domain], point, height * (0.0068 if i == 0 else 0.0042))
+        for start, end in zip(points, points[1:]):
+            diagnostic_tube(geometry[domain], start, end, height * 0.0028)
+        for group in spring.collider_groups:
+            for collider in groups.get(str(group.collider_group_uuid), ()):
+                collider_domains[collider].add(domain)
+    for identifier, collider in colliders.items():
+        bound = collider_domains[identifier]
+        domain = next(iter(bound)) if len(bound) == 1 else 'Shared collider'
+        marker = height * 0.0011
+        if collider['type'] == 'Capsule':
+            start, end = Vector(collider['start']), Vector(collider['end'])
+            diagnostic_sphere(geometry[domain], start, collider['radius'], marker)
+            diagnostic_sphere(geometry[domain], end, collider['radius'], marker)
+            axis = end - start
+            if axis.length_squared:
+                rim = axis.orthogonal().normalized() * collider['radius']
+                for step in range(4):
+                    side = Quaternion(axis.normalized(), math.pi * step / 2) @ rim
+                    diagnostic_tube(geometry[domain], start + side, end + side, marker)
+        else:
+            diagnostic_sphere(geometry[domain], collider['center'], collider['radius'], marker)
+    objects = []
+    for domain, (vertices, faces) in geometry.items():
+        if not faces:
+            continue
+        data = bpy.data.meshes.new(f'QA x-ray {domain}')
+        data.from_pydata(vertices, [], faces)
+        data.materials.append(diagnostic_emission(f'QA axis {domain}', palette[domain]))
+        obj = bpy.data.objects.new(data.name, data)
+        scene.collection.objects.link(obj)
+        objects.append(obj)
+    used_domains = {domain for domain, (_, faces) in geometry.items() if faces}
+    return objects, used_domains
+
+
+def add_audit_legend(path, env_python, legend):
+    code = """
+import json, sys
+from PIL import Image, ImageDraw, ImageFont
+path, legend = sys.argv[1], json.loads(sys.argv[2])
+with Image.open(path) as source:
+    board = source.convert('RGB')
+try:
+    font = ImageFont.truetype('segoeui.ttf', 20)
+except OSError:
+    font = ImageFont.load_default()
+line, rows = [], []
+x = 18
+for title, color in legend:
+    width = int(font.getlength(title)) + 58
+    if x + width > board.width - 18 and line:
+        rows.append(line)
+        line, x = [], 18
+    line.append((x, title, color))
+    x += width
+if line:
+    rows.append(line)
+canvas = Image.new('RGB', (board.width, board.height + 14 + 32 * len(rows)), '#111923')
+canvas.paste(board, (0, 0))
+draw = ImageDraw.Draw(canvas)
+for row_number, row in enumerate(rows):
+    y = board.height + 8 + 32 * row_number
+    for x, title, color in row:
+        draw.rectangle((x, y + 3, x + 18, y + 21), fill=color)
+        draw.text((x + 26, y), title, fill='#edf2f8', font=font)
+canvas.save(path)
+"""
+    python = env_python if env_python and env_python.is_file() else sys.executable
+    result = subprocess.run([str(python), '-c', code, str(path), json.dumps(legend)], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'diagnostic legend failed: {result.stderr.strip()}')
+
+
+def render_diagnostic_boards(scene, camera, center, height, armature, probes, outdir, env_python, glb_mat_map):
+    meshes, highlights, humanoid, sites, lateral, front, head_span, previews = probes
+    if not len(previews):
+        raise RuntimeError('diagnostic boards need the imported humanoid landmarks')
+    domains = audit_bone_domains(armature, humanoid)
+    palette = {domain: srgb_to_linear(np.array([int(rgb[i:i + 2], 16) / 255 for i in (1, 3, 5)]))
+               for domain, rgb in AUDIT_PALETTE.items()}
+    face_meshes = [mesh for mesh in meshes if is_face_mesh(mesh.obj)]
+    face_points = np.concatenate([mesh.points for mesh in face_meshes]) if face_meshes else None
+    head = Vector((face_points.min(axis=0) + face_points.max(axis=0)) * 0.5) if face_points is not None else Vector(sites['head'])
+    side, forward = Vector(lateral), Vector(front)
+    full_scale = 1.14 * max(height, *(float(np.ptp(np.concatenate([m.points @ axis for m in meshes]))) for axis in (lateral, front)))
+    spring = armature.data.vrm_addon_extension.spring_bone1
+    bg = scene.world.node_tree.nodes['Background']
+    render = scene.render
+    view = scene.view_settings
+    saved = (render.resolution_x, render.resolution_y, render.filepath, render.engine, view.exposure,
+             tuple(bg.inputs[0].default_value), bg.inputs[1].default_value, spring.enable_animation,
+             camera.matrix_world.copy(), camera.data.ortho_scale, armature.matrix_world.copy())
+    samples = getattr(scene.eevee, 'taa_render_samples', None)
+    hidden = {mesh.name: mesh.obj.hide_render for mesh in meshes}
+    original_data = {mesh.name: mesh.obj.data for mesh in meshes}
+    original_materials = {mesh.name: list(mesh.mesh.materials) for mesh in meshes}
+    # Use temporary mesh copies for instanced data. Per-object weights and hidden
+    # material masks then remain correct even if the source mesh was shared.
+    copies, attrs, materials, xray = [], [], [], []
+    key_values = [(key, key.value, key.slider_max) for mesh in meshes if mesh.mesh.shape_keys
+                  for key in mesh.mesh.shape_keys.key_blocks[1:]]
+    outputs = {}
+
+    def rest():
+        spring.enable_animation = False
+        reset_pose(armature)
+        armature.matrix_world = saved[-1]
+        bpy.context.view_layer.update()
+
+    def set_materials(flat):
+        for mesh in meshes:
+            data = mesh.obj.data
+            slots = original_materials[mesh.name]
+            if not slots:
+                if data.materials:
+                    data.materials[0] = flat
+                else:
+                    data.materials.append(flat)
+            for i, material in enumerate(slots):
+                data.materials[i] = transparent if is_hidden_material(material, glb_mat_map) else flat
+
+    def restore_meshes():
+        for mesh in meshes:
+            data = mesh.obj.data
+            if data == original_data[mesh.name]:
+                slots = original_materials[mesh.name]
+                if not slots:
+                    data.materials.clear()
+                else:
+                    for i, material in enumerate(slots):
+                        data.materials[i] = material
+            else:
+                mesh.obj.data = original_data[mesh.name]
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='.stage3_diagnostic_', dir=outdir) as temporary:
+            folder = Path(temporary)
+            tile_size = 480
+            render.resolution_x = render.resolution_y = tile_size
+            if samples is not None:
+                scene.eevee.taa_render_samples = 8
+            view.exposure = 0.0
+            bg.inputs[0].default_value = (0.008, 0.012, 0.020, 1)
+            bg.inputs[1].default_value = 1.0
+            rest()
+
+            def tile(name, direction, target=center, scale=full_scale):
+                path = folder / f'{name}.png'
+                render_one(scene, camera, center, height, path, direction, target=target, scale=scale)
+                return str(path)
+
+            def board(name, tiles, labels, columns, legend=()):
+                path = outdir / f'{name}.png'
+                stitch(folder / name, {'output': str(path), 'tiles': tiles, 'labels': labels,
+                       'columns': columns, 'tile_size': [tile_size, tile_size]}, env_python)
+                if legend:
+                    add_audit_legend(path, env_python, [(domain, AUDIT_PALETTE[domain]) for domain in legend])
+                outputs[name] = str(path)
+
+            attr_name = 'Stage3_QA_Domain'
+            while any(attr_name in mesh.mesh.attributes for mesh in meshes):
+                attr_name += '_'
+            flat = diagnostic_emission('QA weight domains', attribute=attr_name)
+            ghost = diagnostic_emission('QA ghost', (0.35, 0.42, 0.54), opacity=0.115)
+            transparent = diagnostic_emission('QA masked material', (0, 0, 0), opacity=0)
+            materials.extend((flat, ghost, transparent))
+            used = {'Weight cliff', 'Reach outlier'}
+            for mesh in meshes:
+                if mesh.mesh.users > 1:
+                    copy = mesh.mesh.copy()
+                    copies.append(copy)
+                    mesh.obj.data = copy
+                data = mesh.obj.data
+                attr = data.color_attributes.new(name=attr_name, type='FLOAT_COLOR', domain='POINT')
+                attrs.append((data, attr))
+                color_table = np.ones((len(mesh.points), 4), dtype=np.float32)
+                labels = defaultdict(list)
+                for index, weights in enumerate(mesh.weights):
+                    votes = defaultdict(float)
+                    for name, weight in weights.items():
+                        votes[domains.get(name, 'Trunk / other')] += weight
+                    label = max(votes, key=votes.get) if votes else 'Trunk / other'
+                    labels[label].append(index)
+                for label, indices in labels.items():
+                    color_table[indices, :3] = palette[label]
+                for kind, label in (('cliff', 'Weight cliff'), ('reach', 'Reach outlier')):
+                    indices = sorted(highlights[kind].get(mesh.name, ()))
+                    color_table[indices, :3] = palette[label]
+                used.update(labels)
+                attr.data.foreach_set('color', color_table.ravel())
+            set_materials(flat)
+            board('qa_weight_domain_map', [tile('weight_front', forward), tile('weight_back', -forward),
+                  tile('weight_head', forward, head + Vector((0, 0, 0.18 * head_span)), 1.65 * head_span)],
+                  ['Front', 'Back', 'Head close-up'], 3, [label for label in AUDIT_PALETTE if label in used])
+
+            set_materials(ghost)
+            xray, visible_domains = make_audit_xray(scene, armature, domains, palette, height)
+            board('qa_skeleton_xray', [tile('xray_front', forward), tile('xray_side', side), tile('xray_back', -forward)],
+                  ['Front | solid axes', 'Side | wire collider bounds', 'Back | shared colliders in gray'],
+                  3, [label for label in AUDIT_PALETTE if label in visible_domains])
+            for obj in xray:
+                obj.hide_render = True
+            set_materials(flat)
+            stress_tiles, stress_labels = [], []
+            stress = (
+                ('Split + high kick', (('lul', 'Y', -49), ('rul', 'Y', 46), ('lul', 'X', -56)), forward + side * 0.40),
+                ('Arms raised', (('lua', 'Y', -70), ('rua', 'Y', 70)), forward),
+                ('Arms lowered 75 deg', (('lua', 'Y', 75), ('rua', 'Y', -75)), forward),
+                ('Arms crossed in front', (('lua', 'Y', 35), ('rua', 'Y', -44), ('lua', 'Z', -52), ('rua', 'Z', 52),
+                                           ('lla', 'Z', -83), ('rla', 'Z', 83)), forward + side * 0.18),
+                ('Head tilt -30 deg', (('head', 'F', -30),), forward),
+                ('Head tilt +30 deg', (('head', 'F', 30),), forward),
+            )
+            for i, (label, rotations, direction) in enumerate(stress):
+                rest()
+                for key, axis, degrees in rotations:
+                    world_axis = {'X': side, 'Y': -forward, 'Z': Vector((0, 0, 1)), 'F': forward}[axis]
+                    rotate_world(armature, humanoid.get(key), world_axis, degrees)
+                simulate_spring(armature, 12, strict=True)
+                target = head if i >= 4 else center
+                zoom = 1.85 * head_span if i >= 4 else full_scale
+                stress_tiles.append(tile(f'stress_{i}', direction, target, zoom))
+                stress_labels.append(label)
+
+            rest()
+            restore_meshes()
+            view.exposure = saved[4]
+            bg.inputs[0].default_value, bg.inputs[1].default_value = saved[5:7]
+            if face_meshes:
+                for mesh in meshes:
+                    mesh.obj.hide_render = hidden[mesh.name] or mesh not in face_meshes
+            for i, (label, drives) in enumerate(previews):
+                for key, _, _ in key_values:
+                    key.value = 0.0
+                composed = defaultdict(float)
+                targets = {}
+                for mesh, key, weight in drives:
+                    token = (mesh.name, key.name)
+                    composed[token] += weight
+                    targets[token] = key
+                for token, value in composed.items():
+                    key = targets[token]
+                    if key.slider_max < value:
+                        key.slider_max = value
+                    key.value = value
+                bpy.context.view_layer.update()
+                stress_tiles.append(tile(f'expression_{i}', forward, head, 1.20 * head_span))
+                stress_labels.append(label if i == 0 or drives else f'{label} | no morph bind')
+            board('qa_stress_and_expressions', stress_tiles, stress_labels, 6)
+    finally:
+        restore_meshes()
+        for key, value, slider_max in key_values:
+            key.slider_max = slider_max
+            key.value = value
+        for mesh in meshes:
+            mesh.obj.hide_render = hidden[mesh.name]
+        for data, attr in attrs:
+            data.color_attributes.remove(attr)
+        for data in copies:
+            bpy.data.meshes.remove(data)
+        for obj in xray:
+            data = obj.data
+            materials.extend(data.materials)
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.meshes.remove(data)
+        for material in materials:
+            bpy.data.materials.remove(material)
+        rest()
+        (render.resolution_x, render.resolution_y, render.filepath, render.engine, view.exposure,
+         bg.inputs[0].default_value, bg.inputs[1].default_value, spring.enable_animation,
+         camera.matrix_world, camera.data.ortho_scale, _) = saved
+        if samples is not None:
+            scene.eevee.taa_render_samples = samples
+    return outputs
 
 
 def measure_pose_base_poke(objects, height: float, glb_mat_map: dict[str, dict]) -> dict:
@@ -2126,7 +3279,8 @@ def main():
     args.vrm = args.vrm.resolve()
     args.outdir = args.outdir.resolve()
     args.outdir.mkdir(parents=True, exist_ok=True)
-    doc, _payload = read_glb(args.vrm)
+    doc, payload = read_glb(args.vrm)
+    del payload
     bpy.ops.wm.read_factory_settings(use_empty=True)
     enable_vrm = getattr(bpy.ops.preferences, "addon_enable", None)
     if enable_vrm:
@@ -2141,8 +3295,33 @@ def main():
     armature = next((obj for obj in objects if obj.type == "ARMATURE"), None)
     if armature is None:
         raise RuntimeError("fresh VRM import produced no armature")
-    sanity = structural_gate(args.vrm, objects)
+    bpy.context.view_layer.update()
+    world_state = node_world_matrices(doc)
+    sanity = structural_gate(args.vrm, objects, doc, world_state)
     (args.outdir / "sanity_report.json").write_text(json.dumps(sanity, indent=2) + "\n", encoding="utf-8")
+    spec = {}
+    spec_warning = None
+    if args.spec and args.spec.is_file():
+        try:
+            spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+            if not isinstance(spec, dict):
+                raise ValueError("expected a JSON object")
+        except (ValueError, OSError) as exc:
+            spec_warning = f"spec-based expression audit unavailable for {args.spec}: {exc}"
+            spec = {}
+    self_audit, mesh_weight_cliff_edges, probes = audit_rig_anomalies(armature, objects, doc, world_state[1], sanity, spec)
+    audit_errors = [f"self_audit: {row['anomaly_class']}" for row in self_audit['findings'] if row['severity'] == 'error']
+    audit_warnings = [f"self_audit: {row['anomaly_class']}" for row in self_audit['findings'] if row['severity'] == 'warning']
+    if spec_warning:
+        audit_warnings.append(spec_warning)
+    report_path = args.outdir / "qa_report.json"
+    # Publish rest evidence before issuing render calls. An interrupted render
+    # leaves an explicitly incomplete report for this import.
+    report_path.write_text(json.dumps({"sanity": sanity, "self_audit": self_audit, "fresh_import": True,
+                                       "passed": False, "qa_complete": False,
+                                       "failures": [*sanity["failures"], *dict.fromkeys(audit_errors)],
+                                       "warnings": [*sanity["warnings"], *dict.fromkeys(audit_warnings)]}, indent=2) + "\n",
+                           encoding="utf-8")
     try:
         env_doc = json.loads((ROOT / "config" / "env.json").read_text(encoding="utf-8"))
         env_python = Path(env_doc.get("python", ""))
@@ -2151,12 +3330,19 @@ def main():
     scene, camera, center, height = setup_render(objects, args.outdir)
     glb_mat_map = build_glb_material_map(doc)
     pb = get_humanoid_pose_bones(armature)
+    diagnostics_failure = None
+    try:
+        diagnostic_boards = render_diagnostic_boards(scene, camera, center, height, armature, probes, args.outdir, env_python, glb_mat_map)
+    except Exception as exc:
+        diagnostics_failure = f"diagnostic_boards: {type(exc).__name__}: {exc}"
+        diagnostic_boards = {}
+        log(diagnostics_failure)
+    del probes
     physics_metrics = render_qa(scene, camera, center, height, armature, objects, args.outdir, env_python)
     natural_poses_sheet = render_natural_poses_sheet(scene, camera, center, height, armature, objects, pb, args.outdir, env_python)
     skin_tone_parity, highlight_clipping = evaluate_front_render_gates(
         center, height, armature, objects, pb, args.outdir / "textured_Front.png", glb_mat_map
     )
-    mesh_weight_cliff_edges = evaluate_mesh_weight_cliff_edges(armature, objects, threshold=0.50)
     (
         pose_base_poke_count,
         pose_base_poke,
@@ -2206,8 +3392,10 @@ def main():
         log("high_contrast_qa skipped due to error:", exc)
         high_contrast_qa = {"error": str(exc)}
 
-    qa_failures: list[str] = []
-    qa_warnings: list[str] = []
+    qa_failures = list(dict.fromkeys(audit_errors))
+    qa_warnings = list(dict.fromkeys(audit_warnings))
+    if diagnostics_failure:
+        qa_failures.append(diagnostics_failure)
 
     if not skin_tone_parity["passed"]:
         qa_failures.append(
@@ -2278,7 +3466,10 @@ def main():
             f"(per_side={visible_hand_integrity['per_side']}; never combine strip_arms=true with occlude_hand_sides)"
         )
 
-    if isinstance(high_contrast_qa, dict) and "poses" in high_contrast_qa:
+    high_contrast_complete = isinstance(high_contrast_qa, dict) and "poses" in high_contrast_qa
+    if not high_contrast_complete:
+        qa_failures.append(f"high_contrast_qa: {high_contrast_qa}")
+    if high_contrast_complete:
         hc_stand = high_contrast_qa["poses"].get("stand_72", {})
         hc_twist = high_contrast_qa["poses"].get("twist_wave", {})
         if int(hc_stand.get("clip_arms_verts", 0)) >= 250:
@@ -2299,6 +3490,9 @@ def main():
 
     report = {
         "sanity": sanity,
+        "self_audit": self_audit,
+        "diagnostic_boards": diagnostic_boards,
+        "qa_complete": diagnostics_failure is None and high_contrast_complete,
         "qa_dir": str(args.outdir),
         "fresh_import": True,
         "physics_metrics": physics_metrics,
@@ -2329,7 +3523,7 @@ def main():
         "missing_hand_sides": visible_hand_integrity["missing_hand_sides"],
         "high_contrast_qa": high_contrast_qa,
     }
-    (args.outdir / "qa_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     log(json.dumps(report, indent=2))
     if args.fail_on_sanity and not sanity["passed"]:
         raise RuntimeError("Stage 3 structural sanity gate failed")

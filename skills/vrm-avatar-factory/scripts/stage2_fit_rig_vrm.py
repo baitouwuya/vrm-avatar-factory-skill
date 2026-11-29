@@ -6739,7 +6739,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         pts,
                         "head",
                         sb_mod_name,
-                        {"side_sign": sign, "root_z": root_z, "x_min": x_min, "x_max": x_max, "y_max": y_max},
+                        {"side_sign": sign, "root_z": root_z, "x_min": x_min, "x_max": x_max, "y_max": y_max, "lock_left_temple_ornament": bool(sb_cfg.get("lock_left_temple_ornament", False))},
                     )
                     log(f"sideburn chain Sideburn_{side}: x=[{x_min:.3f},{x_max:.3f}] z=[{root_z:.3f}->{z_tip:.3f}] bones={n_sb_pts-1} n_verts={len(sp)}")
 
@@ -7935,7 +7935,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 if float(w_arr[2]) >= root_z or float(w_arr[1]) >= y_max:
                     continue
                 # Optional: keep one-sided left-temple decorative ribbon/tassel rigidly locked to J_Bip_C_Head (zero tassel shear!)
-                if bool(sb_cfg.get("lock_left_temple_ornament", False)) and (float(w_arr[0]) - head.x) > 0.082 and float(w_arr[2]) > (head.z - 0.085) and float(w_arr[1]) < (head.y + 0.025):
+                if bool(sideburn_chains[0]["scope_meta"].get("lock_left_temple_ornament", False)) and (float(w_arr[0]) - head.x) > 0.082 and float(w_arr[2]) > (head.z - 0.085) and float(w_arr[1]) < (head.y + 0.025):
                     continue
                 w = Vector(w_arr)
                 matching = [
