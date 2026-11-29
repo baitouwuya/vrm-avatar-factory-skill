@@ -6092,7 +6092,14 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 hi = Vector(hpts.max(axis=0).tolist())
                 hood_h = max(hi.z - lo.z, 0.20)
                 ear_base_frac = float(ear_cfg.get("ear_base_frac", 0.56))
-                ear_base_z = lo.z + hood_h * ear_base_frac
+                # Compute actual VRoid skull top Z so Chibi big heads NEVER put ahoge/ear roots inside the forehead!
+                skull_top_z = float(head.z) + 0.19 * h_scale
+                for _o_sk in bpy.context.scene.objects:
+                    if _o_sk.type == "MESH" and _o_sk.name.lower() in ("face", "body"):
+                        _sk_pts = world_coords_np(_o_sk)
+                        if len(_sk_pts):
+                            skull_top_z = max(skull_top_z, float(_sk_pts[:, 2].max()))
+                ear_base_z = max(lo.z + hood_h * ear_base_frac, skull_top_z - 0.018)
                 # Auto-guard against ear_base_z falling inside the hair crown/scalp (which pulls top-of-head hair with ears!):
                 # The narrow center strip (|x - head.x| < 1.8cm) between the two upright ears tops out at the true hair crown.
                 center_strip = hpts[np.abs(hpts[:, 0] - head.x) < 0.018]
@@ -6164,7 +6171,17 @@ def make_secondary_chains(armature, names, module_objects, spec):
             ah_objs = module_objects.get(ah_mod_name, [])
             if ah_objs:
                 apts = np.vstack([world_coords_np(o) for o in ah_objs])
-                a_z_min = float(head.z) + float(ahoge_cfg.get("min_z_offset_m", 0.205)) * h_scale
+                # Anchor ahoge strictly ABOVE the actual VRoid skull top + crown hair dome (immune to huge Chibi heads!)
+                skull_top_ah = float(head.z) + 0.19 * h_scale
+                for _o_sk in bpy.context.scene.objects:
+                    if _o_sk.type == "MESH" and _o_sk.name.lower() in ("face", "body"):
+                        _sk_pts = world_coords_np(_o_sk)
+                        if len(_sk_pts):
+                            skull_top_ah = max(skull_top_ah, float(_sk_pts[:, 2].max()))
+                a_z_min = max(
+                    float(head.z) + float(ahoge_cfg.get("min_z_offset_m", 0.205)) * h_scale,
+                    skull_top_ah + 0.015,
+                )
                 a_mask = (apts[:, 2] > a_z_min) & (np.abs(apts[:, 0] - head.x) < 0.20 * h_scale)
                 ap = apts[a_mask]
                 if len(ap) < 12 or (len(ap) >= 12 and float(np.percentile(ap[:, 2], 98)) - a_z_min < 0.025 * h_scale):
@@ -11742,7 +11759,7 @@ def main():
                 physics_cfg.setdefault("hit_radius", 0.016)
                 groups = [
                     collider_groups[g]
-                    for g in ("HairFrontTorsoCore", "HairBackTorsoCore", "HairSkirtCore", "UpperThighs")
+                    for g in ("HairSkirtCore", "UpperThighs")
                     if g in collider_groups
                 ]
             else:
