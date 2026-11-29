@@ -6554,27 +6554,178 @@ def make_secondary_chains(armature, names, module_objects, spec):
                     },
                 )
 
-        # 1D. Left & Right Face-Framing Sideburns / Sidelocks (front cheek locks below temples, strictly disjoint from bangs & braids!)
+        # 1C2. Embedded Headwear Dangling Ornaments (beaded star hairclip chains, hairpin charms, earrings inside hair_ears/hair_wig!)
+        ho_cfg = physics.get("hair_ornaments", {})
+        if ho_cfg.get("enabled", True):
+            ho_mod_name = str(ho_cfg.get("module") or ("hair_ears" if "hair_ears" in module_objects else "hair_wig"))
+            ho_objs = module_objects.get(ho_mod_name, [])
+            if ho_objs:
+                ho_obj = ho_objs[0]
+                hp_w = world_coords_np(ho_obj)
+                if len(hp_w) >= 100:
+                    face_top_ho = float(head.z) + 0.19 * h_scale
+                    face_bot_ho = float(head.z) - 0.06 * h_scale
+                    for _o_sk in bpy.context.scene.objects:
+                        if _o_sk.type == "MESH" and _o_sk.name.lower() == "face":
+                            _sk_pts = world_coords_np(_o_sk)
+                            if len(_sk_pts):
+                                face_top_ho = float(_sk_pts[:, 2].max())
+                                face_bot_ho = float(_sk_pts[:, 2].min())
+                    e_ho = np.empty(len(ho_obj.data.edges) * 2, dtype=np.int64)
+                    ho_obj.data.edges.foreach_get("vertices", e_ho)
+                    e_ho = e_ho.reshape(-1, 2)
+                    _, w_ho = np.unique(np.rint(hp_w * 3333.3).astype(np.int64), axis=0, return_inverse=True)
+                    w_ho = w_ho.reshape(-1)
+                    nw_ho = int(w_ho.max()) + 1
+                    adj_ho = [[] for _ in range(nw_ho)]
+                    for a_i, b_i in e_ho:
+                        wa_i, wb_i = int(w_ho[int(a_i)]), int(w_ho[int(b_i)])
+                        if wa_i != wb_i:
+                            adj_ho[wa_i].append(wb_i)
+                            adj_ho[wb_i].append(wa_i)
+                    w2v_ho = [[] for _ in range(nw_ho)]
+                    for vi_h, wi_h in enumerate(w_ho):
+                        w2v_ho[int(wi_h)].append(vi_h)
+                    vis_ho = np.zeros(nw_ho, dtype=bool)
+                    min_iv = int(ho_cfg.get("min_island_verts", 35))
+                    max_iv = int(ho_cfg.get("max_island_verts", 200))
+                    small_isls = []
+                    for i_w in range(nw_ho):
+                        if vis_ho[i_w]:
+                            continue
+                        stk_h = [i_w]
+                        vis_ho[i_w] = True
+                        vs_h = []
+                        while stk_h:
+                            u = stk_h.pop()
+                            vs_h.extend(w2v_ho[u])
+                            for nb in adj_ho[u]:
+                                if not vis_ho[nb]:
+                                    vis_ho[nb] = True
+                                    stk_h.append(nb)
+                        if not (min_iv <= len(vs_h) <= max_iv):
+                            continue
+                        cp = hp_w[vs_h]
+                        x0, x1 = float(cp[:, 0].min()), float(cp[:, 0].max())
+                        y0, y1 = float(cp[:, 1].min()), float(cp[:, 1].max())
+                        z0, z1 = float(cp[:, 2].min()), float(cp[:, 2].max())
+                        xm = 0.5 * (x0 + x1)
+                        ym = 0.5 * (y0 + y1)
+                        # Strictly temple/earring/hairclip zone (outside face center, below ear-fur zone, front/side of head)
+                        if abs(xm - head.x) < 0.085 or ym > head.y + 0.055:
+                            continue
+                        if z0 > face_top_ho - 0.082 or z1 < face_bot_ho - 0.06:
+                            continue
+                        if (z1 - z0) > 0.125 or (x1 - x0) > 0.11:
+                            continue
+                        small_isls.append({
+                            "verts": vs_h, "n": len(vs_h),
+                            "x0": x0, "x1": x1, "y0": y0, "y1": y1, "z0": z0, "z1": z1,
+                            "ctr": [xm, ym, 0.5 * (z0 + z1)],
+                        })
+                    # Cluster nearby disconnected beads/stars/charms (within 3.8 cm 3D box gap on same side of head)
+                    gap_tol = float(ho_cfg.get("cluster_gap_m", 0.038))
+                    n_si = len(small_isls)
+                    c_vis = [False] * n_si
+                    ho_clusters = []
+                    for i0 in range(n_si):
+                        if c_vis[i0]:
+                            continue
+                        grp = [i0]
+                        c_vis[i0] = True
+                        q_idx = [i0]
+                        while q_idx:
+                            ci = q_idx.pop()
+                            a = small_isls[ci]
+                            sa = 1 if (a["ctr"][0] - head.x) >= 0 else -1
+                            for j in range(n_si):
+                                if c_vis[j]:
+                                    continue
+                                b = small_isls[j]
+                                sb = 1 if (b["ctr"][0] - head.x) >= 0 else -1
+                                if sa != sb:
+                                    continue
+                                dx_g = max(0.0, max(a["x0"] - b["x1"], b["x0"] - a["x1"]))
+                                dy_g = max(0.0, max(a["y0"] - b["y1"], b["y0"] - a["y1"]))
+                                dz_g = max(0.0, max(a["z0"] - b["z1"], b["z0"] - a["z1"]))
+                                if math.sqrt(dx_g * dx_g + dy_g * dy_g + dz_g * dz_g) <= gap_tol:
+                                    c_vis[j] = True
+                                    grp.append(j)
+                                    q_idx.append(j)
+                        sub_list = [small_isls[k] for k in grp]
+                        all_v = [vi for s in sub_list for vi in s["verts"]]
+                        cp_all = hp_w[all_v]
+                        cz0, cz1 = float(cp_all[:, 2].min()), float(cp_all[:, 2].max())
+                        dz_c = cz1 - cz0
+                        # Must be a genuine hanging chain / dangling ornament (multiple beads/charms or tall vertical drop >= 6.5cm)
+                        if dz_c >= float(ho_cfg.get("min_drop_m", 0.065)) and (len(sub_list) >= 3 or len(all_v) >= 90):
+                            ho_clusters.append({
+                                "sub_islands": sub_list,
+                                "verts": all_v,
+                                "z0": cz0, "z1": cz1, "dz": dz_c,
+                                "x_med": float(np.median(cp_all[:, 0])),
+                                "y_med": float(np.median(cp_all[:, 1])),
+                            })
+                    ho_clusters.sort(key=lambda d: (-d["dz"], -len(d["verts"])))
+                    ho_clusters = ho_clusters[:int(ho_cfg.get("max_chains", 4))]
+                    for h_idx, cl in enumerate(ho_clusters):
+                        n_hb = 3 if cl["dz"] >= 0.12 else 2
+                        # Start hinge slightly below the upper clip plaque so top pin stays locked to Head
+                        z_root = cl["z1"] - min(0.032, 0.22 * cl["dz"])
+                        z_tip = cl["z0"]
+                        zs_h = np.linspace(z_root, z_tip, n_hb + 1)
+                        pts_h = []
+                        cp_c = hp_w[cl["verts"]]
+                        for z_s in zs_h:
+                            sl = cp_c[np.abs(cp_c[:, 2] - z_s) < max(0.025, 0.22 * cl["dz"])]
+                            if len(sl) >= 4:
+                                pts_h.append((float(np.median(sl[:, 0])), float(np.median(sl[:, 1])), float(z_s)))
+                            else:
+                                pts_h.append((cl["x_med"], cl["y_med"], float(z_s)))
+                        chain(
+                            f"HairOrnament_{h_idx}",
+                            pts_h,
+                            "head",
+                            ho_mod_name,
+                            {
+                                "obj_name": ho_obj.name,
+                                "z_top": cl["z1"],
+                                "z_root": z_root,
+                                "z_bot": z_tip,
+                                "sub_islands": [{"verts": s["verts"], "ctr": s["ctr"], "z0": s["z0"], "z1": s["z1"]} for s in cl["sub_islands"]],
+                                "max_blend": float(ho_cfg.get("weight_blend", 0.96)),
+                            },
+                        )
+                        log(f"hair_ornament HairOrnament_{h_idx}: sub_islands={len(cl['sub_islands'])} verts={len(cl['verts'])} bones={n_hb} dZ={cl['dz']:.3f}m Z=[{cl['z0']:.3f},{cl['z1']:.3f}] X={cl['x_med']:+.3f}")
+
+        # 1D. Left & Right Face-Framing Sideburns / Front Chest Locks (auto-enabled with bob_hair so back-hair chains NEVER hijack front chest tendrils!)
         sb_cfg = physics.get("sideburns", {})
-        if sb_cfg.get("enabled", False):
-            sb_mod_name = str(sb_cfg.get("module") or "hair_ears")
+        sb_auto_enabled = bool(sb_cfg.get("enabled", bool(physics.get("bob_hair", {}).get("enabled", False))))
+        if sb_auto_enabled:
+            sb_mod_name = str(sb_cfg.get("module") or ("hair_ears" if "hair_ears" in module_objects else "hair_wig"))
             sb_objs = module_objects.get(sb_mod_name, [])
             if sb_objs:
                 spts = np.vstack([world_coords_np(o) for o in sb_objs])
+                skull_hx_sb = 0.095 * h_scale
+                for _o_sk in bpy.context.scene.objects:
+                    if _o_sk.type == "MESH" and _o_sk.name.lower() == "face":
+                        _sk_pts = world_coords_np(_o_sk)
+                        if len(_sk_pts):
+                            skull_hx_sb = max(0.075, 0.5 * float(_sk_pts[:, 0].max() - _sk_pts[:, 0].min()))
                 root_z = float(head.z) + float(sb_cfg.get("root_z_offset_m", 0.062 * h_scale))
-                x_min = float(sb_cfg.get("x_min_m", 0.046 * h_scale))
-                x_max = float(sb_cfg.get("x_max_m", 0.095 * h_scale))
-                y_max = float(head.y) + float(sb_cfg.get("y_max_offset_m", 0.002 * h_scale))
+                x_min = float(sb_cfg.get("x_min_m", max(0.044 * h_scale, 0.34 * skull_hx_sb)))
+                x_max = float(sb_cfg.get("x_max_m", max(0.095 * h_scale, 1.04 * skull_hx_sb)))
+                y_max = float(head.y) + float(sb_cfg.get("y_max_offset_m", -0.004 * h_scale))
                 for side, sign in (("L", left_sign), ("R", -left_sign)):
                     dx = (spts[:, 0] - head.x) * sign
                     sm = (dx > x_min) & (dx < x_max) & (spts[:, 1] < y_max) & (spts[:, 2] < root_z)
                     sp = spts[sm]
-                    if len(sp) < 25:
+                    if len(sp) < 35:
                         continue
                     z_tip = float(np.percentile(sp[:, 2], 2))
-                    if root_z - z_tip < 0.055 * h_scale:
+                    if root_z - z_tip < 0.065 * h_scale:
                         continue
-                    n_sb_pts = int(sb_cfg.get("bones_per_chain", 3)) + 1
+                    n_sb_pts = int(sb_cfg.get("bones_per_chain", 4 if (root_z - z_tip) > 0.22 * h_scale else 3)) + 1
                     zs = np.linspace(root_z, z_tip, n_sb_pts)
                     pts = []
                     for z_s in zs:
@@ -6590,6 +6741,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         sb_mod_name,
                         {"side_sign": sign, "root_z": root_z, "x_min": x_min, "x_max": x_max, "y_max": y_max},
                     )
+                    log(f"sideburn chain Sideburn_{side}: x=[{x_min:.3f},{x_max:.3f}] z=[{root_z:.3f}->{z_tip:.3f}] bones={n_sb_pts-1} n_verts={len(sp)}")
 
         # 1E. Rear & Side Bob / Long Curly Hair Curtain (multi-chain lower hair skirt around back & sides, scalp stays 100% locked!)
         bob_cfg = physics.get("bob_hair", {})
@@ -7553,6 +7705,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
     braid_chains = [c for c in chains if c["label"].startswith("Braid_")]
     ahoge_chains = [c for c in chains if c["label"] == "Ahoge"]
     hairclip_chains = [c for c in chains if c["label"].startswith("Hairclip")]
+    hair_ornament_chains = [c for c in chains if c["label"].startswith("HairOrnament_")]
     sideburn_chains = [c for c in chains if c["label"].startswith("Sideburn_")]
     bob_hair_chains = [c for c in chains if c["label"].startswith("BobHair_")]
     bangs_chains = [c for c in chains if c["label"].startswith("Bangs_")]
@@ -7718,6 +7871,52 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
             vg.add(list(range(n_v)), 1.0, "REPLACE")
             changed += n_v
 
+    # 1C2. Embedded Headwear Dangling Ornaments -> rigid-per-bead/star jewelry weighting (zero bead/star stretch, exclusive from hair!)
+    hair_ornament_owned_verts: set[tuple[str, int]] = set()
+    if hair_ornament_chains:
+        head_bone_name = names.get("head", "J_Bip_C_Head")
+        for c in hair_ornament_chains:
+            hm = c["scope_meta"]
+            ho_mod = c["scope_module"]
+            target_obj = next((o for o in module_objects.get(ho_mod, []) if o.name == hm.get("obj_name")), None)
+            if target_obj is None:
+                continue
+            z_root = float(hm["z_root"])
+            z_bot = float(hm["z_bot"])
+            dz_ho = max(z_root - z_bot, 0.04)
+            ho_blend = float(hm.get("max_blend", 0.96))
+            pts_ho = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
+            sigma_ho = max(0.028, 0.55 * dz_ho / max(len(pts_ho), 1))
+            for s_isl in hm.get("sub_islands", []):
+                vs_s = s_isl["verts"]
+                ctr_s = Vector(s_isl["ctr"])
+                # Lock top clip plaque strictly to Head; swing every bead & dangling star below z_root cleanly!
+                if ctr_s.z >= z_root + 0.004:
+                    combined = {head_bone_name: 1.0}
+                else:
+                    t_drop = max(0.0, min(1.0, (z_root - ctr_s.z) / max(0.045, 0.30 * dz_ho)))
+                    blend_s = (t_drop * t_drop * (3.0 - 2.0 * t_drop)) * ho_blend
+                    sw = {b: math.exp(-((ctr_s - p).length ** 2) / (2.0 * sigma_ho * sigma_ho)) for b, p in pts_ho}
+                    tot = sum(sw.values())
+                    if tot > 1e-8 and blend_s > 0.02:
+                        combined = {b: (val / tot) * blend_s for b, val in sw.items()}
+                        if (1.0 - blend_s) > 1e-4:
+                            combined[head_bone_name] = combined.get(head_bone_name, 0.0) + (1.0 - blend_s)
+                        combined = soft_top4_dict(combined)
+                    else:
+                        combined = {head_bone_name: 1.0}
+                for vi_s in vs_s:
+                    v_obj = target_obj.data.vertices[int(vi_s)]
+                    for g in list(v_obj.groups):
+                        g_ref = target_obj.vertex_groups[g.group]
+                        if g_ref.name not in combined:
+                            g_ref.remove([int(vi_s)])
+                    for k_b, v_w in combined.items():
+                        vg = target_obj.vertex_groups.get(k_b) or target_obj.vertex_groups.new(name=k_b)
+                        vg.add([int(vi_s)], float(v_w), "REPLACE")
+                    hair_ornament_owned_verts.add((target_obj.name, int(vi_s)))
+                    changed += 1
+
     # 1D. Face-Framing Sideburns -> strictly front-lateral lower cheek locks (100% exclusive ownership — NEVER hijacked by BobHair!)
     sideburn_owned_verts: set[tuple[str, int]] = set()
     if sideburn_chains:
@@ -7731,6 +7930,8 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         for obj in module_objects.get(sb_mod, []):
             pts_w = world_coords_np(obj)
             for vi, w_arr in enumerate(pts_w):
+                if (obj.name, vi) in ear_owned_verts or (obj.name, vi) in hair_ornament_owned_verts:
+                    continue
                 if float(w_arr[2]) >= root_z or float(w_arr[1]) >= y_max:
                     continue
                 # Optional: keep one-sided left-temple decorative ribbon/tassel rigidly locked to J_Bip_C_Head (zero tassel shear!)
@@ -7770,7 +7971,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         for obj in module_objects.get(bob_mod, []):
             pts_w = world_coords_np(obj)
             for vi, w_arr in enumerate(pts_w):
-                if (obj.name, vi) in ear_owned_verts or (obj.name, vi) in sideburn_owned_verts:
+                if (obj.name, vi) in ear_owned_verts or (obj.name, vi) in sideburn_owned_verts or (obj.name, vi) in hair_ornament_owned_verts:
                     continue
                 wz = float(w_arr[2])
                 wy = float(w_arr[1])
@@ -7778,7 +7979,8 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 if wz >= root_z:
                     continue
                 # Never let back-hair BobHair wrap onto front-of-chest tendril vertices!
-                if sideburn_chains and wy < (head.y - 0.018) and abs(wx - head.x) < 0.135:
+                sb_guard_x = max(0.135, float(sideburn_chains[0]["scope_meta"].get("x_max", 0.135))) if sideburn_chains else 0.135
+                if sideburn_chains and wy < (head.y - 0.012) and abs(wx - head.x) < sb_guard_x:
                     continue
                 t_wrap = min(1.0, max(0.0, (lower_full_wrap_z - wz) / 0.055)) if is_long_hair else 0.0
                 if wy < y_min and t_wrap <= 0.01:
@@ -8331,6 +8533,10 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
                     return "ahoge"
                 if "sleeve" in bl:
                     return "sleeve"
+                if "hairornament" in bl:
+                    return "ornament"
+                if "sideburn" in bl:
+                    return "sideburn"
                 return "sec"
             col_doms = [classify_group(bn) if not bn.startswith("SEC_") else _sec_dom(bn) for bn in gnames]
             hips_cols = [ci for ci, bn in enumerate(gnames) if "hips" in bn.lower() or "skirt" in bn.lower()]
@@ -8353,6 +8559,8 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
                 {"leg_L", "leg_R"}, {"leg_L", "skirt"}, {"leg_R", "skirt"},
                 {"arm_L", "arm_R"}, {"ear", "ahoge"},
                 {"skirt", "sleeve"}, {"skirt", "arm_L"}, {"skirt", "arm_R"},
+                {"ornament", "sec"}, {"ornament", "sideburn"}, {"ornament", "head"}, {"ornament", "ear"},
+                {"sideburn", "sec"},
             ]
             ok_e = np.array([{v_dom[int(a)], v_dom[int(b)]} not in blocked_pairs for a, b in E], dtype=bool)
             Es = E[ok_e]
@@ -12064,17 +12272,19 @@ def main():
             groups = [collider_groups[g] for g in ("Head",) if g in collider_groups]
         elif label.startswith("Sideburn"):
             physics_cfg = dict(physics.get("sideburns", {}))
-            physics_cfg.setdefault("stiffness", 0.34)
-            physics_cfg.setdefault("drag", 0.34)
-            physics_cfg.setdefault("gravity_power", 0.45)
-            physics_cfg.setdefault("hit_radius", 0.014)
+            physics_cfg.setdefault("stiffness", 0.42)
+            physics_cfg.setdefault("stiffness_tip", 0.26)
+            physics_cfg.setdefault("drag", 0.52)
+            physics_cfg.setdefault("gravity_power", 0.34)
+            physics_cfg.setdefault("hit_radius", 0.012)
             wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))
+            # Bind ONLY HairFrontTorsoCore (NEVER ForearmHand/UpperArm spheres which sandwich & violently pop front chest tendrils when hands fold!)
             hair_core_grps = [
                 collider_groups[g]
-                for g in ("HairFrontTorsoCore", "HairUpperArm_L", "HairUpperArm_R", "HairForearmHand_L", "HairForearmHand_R")
+                for g in ("HairFrontTorsoCore",)
                 if g in collider_groups
             ]
-            groups = hair_core_grps if hair_core_grps else [collider_groups[g] for g in ("Head", "HairArm_L", "HairArm_R") if g in collider_groups]
+            groups = hair_core_grps if hair_core_grps else [collider_groups[g] for g in ("Head", "Chest") if g in collider_groups]
         elif label.startswith("BobHair"):
             physics_cfg = dict(physics.get("bob_hair", {}))
             physics_cfg.setdefault("stiffness", 0.28)
@@ -12154,6 +12364,14 @@ def main():
             physics_cfg.setdefault("hit_radius", 0.006)
             wants_adaptive = bool(physics_cfg.get("surface_adaptive_colliders", global_surface_adaptive))
             groups = [] if wants_adaptive else [collider_groups[g] for g in ("DrawstringChest",) if g in collider_groups]
+        elif label.startswith("HairOrnament"):
+            physics_cfg = dict(physics.get("hair_ornaments", {}))
+            physics_cfg.setdefault("stiffness", 0.22)
+            physics_cfg.setdefault("stiffness_tip", 0.10)
+            physics_cfg.setdefault("drag", 0.26)
+            physics_cfg.setdefault("gravity_power", 0.52)
+            physics_cfg.setdefault("hit_radius", 0.008)
+            groups = [collider_groups[g] for g in ("Head",) if g in collider_groups]
         elif label.startswith("Pendant"):
             physics_cfg = dict(physics.get("skirt_pendants", {}))
             physics_cfg.setdefault("stiffness", 0.34)
