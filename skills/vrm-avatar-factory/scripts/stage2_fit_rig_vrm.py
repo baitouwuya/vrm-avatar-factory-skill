@@ -343,25 +343,25 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     if face_sculpt_enabled and face_obj_b is not None and resting_expr_spec and resting_expr_spec != "none":
         RESTING_PRESETS = {
             "cute_smile": {
-                "Fcl_EYE_Close": 0.14,
-                "Fcl_MTH_Up": 0.65,
-                "Fcl_MTH_Small": 0.42,
-                "Fcl_MTH_Fun": 0.55,
-                "Fcl_BRW_Fun": 0.25,
+                "Fcl_MTH_Up": 0.52,
+                "Fcl_MTH_Small": 0.35,
+                "Fcl_MTH_Fun": 0.42,
+                "Fcl_BRW_Fun": 0.20,
             },
             "open_happy": {
-                "Fcl_EYE_Close": 0.14,
-                "Fcl_MTH_Up": 0.68,
-                "Fcl_MTH_Small": 0.42,
-                "Fcl_MTH_A": 0.36,
-                "Fcl_MTH_Fun": 0.50,
-                "Fcl_HA_Hide": 0.90,
-                "Fcl_BRW_Fun": 0.30,
+                "Fcl_MTH_Up": 0.55,
+                "Fcl_MTH_Small": 0.38,
+                "Fcl_MTH_A": 0.24,
+                "Fcl_MTH_Fun": 0.40,
+                "Fcl_HA_Hide": 0.85,
+                "Fcl_BRW_Fun": 0.22,
             },
         }
         r_map = RESTING_PRESETS.get(str(resting_expr_spec).lower(), {}) if isinstance(resting_expr_spec, str) else (
             dict(resting_expr_spec) if isinstance(resting_expr_spec, dict) else {}
         )
+        # Safety guardrail: NEVER bake Fcl_EYE_Close into Basis (causes 114% eyelid overshoot on Blink/Wink!)
+        r_map = {k: v for k, v in r_map.items() if not k.startswith("Fcl_EYE_Close")}
         sk_f = face_obj_b.data.shape_keys
         if r_map and sk_f and sk_f.key_blocks:
             nv_f = len(face_obj_b.data.vertices)
@@ -369,23 +369,45 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
             sk_f.key_blocks[0].data.foreach_get("co", b_co)
             b_pts = b_co.reshape(-1, 3)
             d_tot = np.zeros_like(b_pts)
+            d_mth = np.zeros_like(b_pts)
+            d_brw = np.zeros_like(b_pts)
             for kname, wval in r_map.items():
                 kb = sk_f.key_blocks.get(kname)
                 if kb is not None and abs(float(wval)) > 1e-4:
                     arr = np.empty(nv_f * 3, dtype=np.float64)
                     kb.data.foreach_get("co", arr)
-                    d_tot += (arr.reshape(-1, 3) - b_pts) * float(wval)
+                    dk = (arr.reshape(-1, 3) - b_pts) * float(wval)
+                    d_tot += dk
+                    if kname.startswith(("Fcl_MTH_", "Fcl_HA_")):
+                        d_mth += dk
+                    elif kname.startswith("Fcl_BRW_"):
+                        d_brw += dk
                     resting_baked[kname] = float(wval)
             if resting_baked:
                 new_b = b_pts + d_tot
                 sk_f.key_blocks[0].data.foreach_set("co", new_b.astype(np.float32).ravel())
                 face_obj_b.data.vertices.foreach_set("co", new_b.astype(np.float32).ravel())
+                # Zero-overshoot composite clamping:
+                # - Any Fcl_MTH_* / Fcl_HA_* key keeps its EXACT original mouth target (never adds d_mth twice!)
+                # - Any Fcl_BRW_* key keeps its EXACT original brow target (never adds d_brw twice!)
+                # - Any Fcl_ALL_* composite key keeps its EXACT original mouth & brow targets (zero 180% Cheerful overshoot!)
+                # - Pure Fcl_EYE_* keys (Blink / Wink / Joy) shift cleanly by d_tot so mouth stays resting while eyes blink 100% natively!
                 for kb in sk_f.key_blocks[1:]:
                     if kb.name in resting_baked:
                         continue
                     arr = np.empty(nv_f * 3, dtype=np.float64)
                     kb.data.foreach_get("co", arr)
-                    p_k = new_b + (arr.reshape(-1, 3) - b_pts)
+                    orig_p = arr.reshape(-1, 3)
+                    d_k = orig_p - b_pts
+                    if kb.name.startswith("Fcl_ALL_"):
+                        # Keep original mouth+brow target, preserve only non-mouth/non-brow offset if any
+                        p_k = orig_p + (d_tot - d_mth - d_brw)
+                    elif kb.name.startswith(("Fcl_MTH_", "Fcl_HA_")):
+                        p_k = orig_p + (d_tot - d_mth)
+                    elif kb.name.startswith("Fcl_BRW_"):
+                        p_k = orig_p + (d_tot - d_brw)
+                    else:
+                        p_k = new_b + d_k
                     kb.data.foreach_set("co", p_k.astype(np.float32).ravel())
                 face_obj_b.data.update()
 
@@ -1047,6 +1069,7 @@ def fit_outfit_body(obj, body, armature, names, module: dict, fit: dict) -> dict
         P = (P - pivot) * float(extra_scale) + pivot
 
     # Ankle X-alignment with linear taper through knee to hip (centers slouch warmers & boots on VRoid legs!)
+    # Guard against inward shoe nudge pushing inner soles across midline X=cx (which causes L/R shoe weight cross-bleed!).
     foot_fit = {}
     left_sign = 1.0 if l_foot.x >= cx else -1.0
     for side, foot_pt, sign in (("left", l_foot, left_sign), ("right", r_foot, -left_sign)):
@@ -1054,6 +1077,12 @@ def fit_outfit_body(obj, body, armature, names, module: dict, fit: dict) -> dict
         if low.any():
             ax = float(np.median(P[low, 0]))
             dx = float(np.clip(foot_pt.x - ax, -0.032 * h_scale, 0.032 * h_scale))
+            shoe_band = ((P[:, 0] - cx) * sign > 0.0) & (P[:, 2] < ankle_z + 0.35 * shin_len)
+            if shoe_band.any() and (dx * sign < 0.0):
+                inner_clear = float(np.min((P[shoe_band, 0] - cx) * sign))
+                max_inward = max(0.0, inner_clear - 0.005)
+                if abs(dx) > max_inward:
+                    dx = -sign * max_inward
             falloff = np.interp(P[:, 2], [ground, knee_z, max(hip_z, knee_z + 0.06 * h_scale)], [1.0, 0.72, 0.0])
             mask_side = ((P[:, 0] - cx) * sign > 0.0)
             P[:, 0] += mask_side * falloff * dx
@@ -1540,9 +1569,10 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
 
 def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> dict:
     """Remove any thin Tripo bridge strands spanning across the midline between left and right boots/calves.
-    Automatically preserves wide single-tube long skirts extending below the knee."""
-    if module and not bool(module.get("cut_interleg_bridges", True)):
-        return {"cut_faces": 0, "skipped": True}
+    Automatically preserves wide single-tube long skirts extending below the knee.
+    Even when cut_interleg_bridges=False (e.g. long-skirt presets), ALWAYS snips inter-shoe/sole bridges
+    strictly below ankle_z + 4.5cm so left & right shoes NEVER stretch into a horizontal shackle bar!"""
+    shoes_only = bool(module and not bool(module.get("cut_interleg_bridges", True)))
     me = obj.data
     P = world_coords_np(obj)
     if len(P) == 0:
@@ -1556,8 +1586,9 @@ def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> di
     r_ul = landmark(armature, names, "rightUpperLeg")
     cx = 0.5 * (l_ft.x + r_ft.x)
     knee_z = 0.5 * (l_kn.z + r_kn.z)
+    ankle_z = 0.5 * (l_ft.z + r_ft.z)
     uleg_z = 0.5 * (l_ul.z + r_ul.z)
-    gap_half = min(0.022, max(0.012, abs(l_ft.x - r_ft.x) * 0.16))
+    gap_half = min(0.026, max(0.014, abs(l_ft.x - r_ft.x) * 0.22))
 
     # Protect wide single-tube skirt components (calf/ankle-length dresses) from midline cuts!
     E = np.empty(len(me.edges) * 2, dtype=np.int64)
@@ -1568,9 +1599,25 @@ def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> di
     if skirt_verts:
         is_skirt[list(skirt_verts)] = True
 
-    mid_vert = (~is_skirt) & (P[:, 2] < knee_z + 0.02) & (np.abs(P[:, 0] - cx) < gap_half)
+    z_cut_hi = (ankle_z + 0.048) if shoes_only else (knee_z + 0.02)
+    # ONLY cut when physical edges actually cross midline X=cx below z_cut_hi (never carve intact close-set Chibi shoes!)
+    ea, eb = E[:, 0], E[:, 1]
+    cross_mask = (
+        (~is_skirt[ea])
+        & (~is_skirt[eb])
+        & (np.minimum(P[ea, 2], P[eb, 2]) < z_cut_hi)
+        & (((P[ea, 0] - cx) * (P[eb, 0] - cx)) <= 0.0)
+    )
+    if not cross_mask.any():
+        return {"cut_faces": 0, "crossing_edges": 0, "skirt_protected_verts": int(is_skirt.sum())}
+    cross_verts = np.unique(E[cross_mask].reshape(-1))
+    cross_z_min = float(P[cross_verts, 2].min()) - 0.02
+    cross_z_max = min(z_cut_hi, float(P[cross_verts, 2].max()) + 0.02)
+    bridge_half = min(0.012, max(0.006, abs(l_ft.x - r_ft.x) * 0.10))
+    mid_vert = (~is_skirt) & (P[:, 2] >= cross_z_min) & (P[:, 2] <= cross_z_max) & (np.abs(P[:, 0] - cx) < bridge_half)
+    mid_vert[cross_verts] = True
     if not mid_vert.any():
-        return {"cut_faces": 0, "skirt_protected_verts": int(is_skirt.sum())}
+        return {"cut_faces": 0, "crossing_edges": int(cross_mask.sum()), "skirt_protected_verts": int(is_skirt.sum())}
     bm = bmesh.new()
     bm.from_mesh(me)
     bm.verts.ensure_lookup_table()
@@ -4957,14 +5004,71 @@ def detect_skirt_components(pts: np.ndarray, edges: np.ndarray, cx: float, hips_
     h_sc_approx = max(hips_z / 0.88, 0.5)
     all_wcomps = wcomps(range(nw))
     has_wide_skirt = False
+    detected_skirt_hem_z = hips_z
+    detected_skirt_max_x = 0.22 * h_sc_approx
     for wcomp in all_wcomps:
         if len(wcomp) < 150:
             continue
         zs = wpos[wcomp, 2]
         zmin, zmax = float(zs.min()), float(zs.max())
-        if zmin >= uleg_z - 0.03:
+        # Support BOTH full-length dresses AND short Chibi miniskirts whose hem sits near uleg_z!
+        if zmin >= hips_z - 0.02:
             continue
-        z_cut = min(uleg_z - 0.035, 0.6 * zmin + 0.4 * min(zmax, hips_z))
+        # Detect whether this component is fused to bare legs/shoes (separate left/right tubes at bottom)
+        # OR fused all the way up to the arms/shoulders — if so, NEVER blindly add the whole component to skirt_verts!
+        foot_band = [u for u in wcomp if wpos[u, 2] < 0.18 * h_sc_approx]
+        mid_foot = [u for u in foot_band if abs(wpos[u, 0] - cx) < 0.012 * h_sc_approx]
+        fused_to_legs_or_arms = (len(foot_band) >= 30 and len(mid_foot) < 4) or (zmax > hips_z + 0.36 * h_sc_approx)
+        if fused_to_legs_or_arms:
+            # Scan downward from hips_z in 1.5cm slices to find the exact miniskirt/skirt hem Z where midline-bridging cloth ends
+            skirt_hem_z = None
+            min_flare_span = max(0.18, 0.21 * h_sc_approx)
+            w_arr = np.array(wcomp, dtype=np.int64)
+            w_z = wpos[w_arr, 2]
+            w_x = wpos[w_arr, 0]
+            z_step = 0.015
+            z_cur = hips_z
+            z_floor = max(0.20 * h_sc_approx, zmin + 0.02)
+            while z_cur >= z_floor:
+                sl = (w_z >= z_cur - z_step) & (w_z < z_cur + z_step)
+                if sl.any():
+                    sx = w_x[sl]
+                    # Only look at central torso/skirt column (ignore outer hanging furisode sleeves!)
+                    central = np.abs(sx - cx) < 0.24 * h_sc_approx
+                    if central.any():
+                        cx_s = sx[central]
+                        mid_cnt = int((np.abs(cx_s - cx) < 0.022 * h_sc_approx).sum())
+                        if mid_cnt >= 6 and (cx_s.max() - cx_s.min()) >= min_flare_span * 0.78:
+                            skirt_hem_z = z_cur - z_step
+                        elif skirt_hem_z is not None:
+                            break
+                z_cur -= z_step
+            if skirt_hem_z is not None and skirt_hem_z < hips_z - 0.03:
+                # Topologically BFS inside the Z band [skirt_hem_z - 0.015, hips_z + 0.08*h_sc_approx]
+                # starting ONLY from midline-bridging skirt vertices -> captures 100% of skirt/bow/ruffles,
+                # 0% of bare legs/shoes below hem, and 0% of hanging furisode sleeves (which only join at shoulders)!
+                z_lo_band = skirt_hem_z - 0.015
+                z_hi_band = hips_z + 0.08 * h_sc_approx
+                band_set = {u for u in wcomp if z_lo_band <= wpos[u, 2] <= z_hi_band}
+                seeds = [u for u in band_set if abs(wpos[u, 0] - cx) < 0.03 * h_sc_approx and wpos[u, 2] < hips_z]
+                if len(seeds) >= 8:
+                    has_wide_skirt = True
+                    detected_skirt_hem_z = min(detected_skirt_hem_z, skirt_hem_z)
+                    seen_b = set(seeds)
+                    stk_b = list(seeds)
+                    while stk_b:
+                        u = stk_b.pop()
+                        for nb in wadj[u]:
+                            if nb in band_set and nb not in seen_b:
+                                seen_b.add(nb)
+                                stk_b.append(nb)
+                    if seen_b:
+                        detected_skirt_max_x = max(detected_skirt_max_x, float(np.percentile(np.abs(wpos[list(seen_b), 0] - cx), 98)))
+                    for wi in seen_b:
+                        skirt_verts.update(w_to_verts[wi])
+            continue
+
+        z_cut = min(hips_z - 0.015, 0.55 * zmin + 0.45 * min(zmax, hips_z))
         low_w = [u for u in wcomp if wpos[u, 2] < z_cut]
         if len(low_w) < 20:
             continue
@@ -4972,23 +5076,30 @@ def detect_skirt_components(pts: np.ndarray, edges: np.ndarray, cx: float, hips_
             if len(sub) < 20:
                 continue
             xs = wpos[sub, 0]
-            min_flare_span = max(0.20, 0.23 * h_sc_approx)
+            min_flare_span = max(0.18, 0.21 * h_sc_approx)
             if xs.min() < cx - 0.05 and xs.max() > cx + 0.05 and (xs.max() - xs.min()) >= min_flare_span and int((np.abs(xs - cx) < 0.03).sum()) >= 4:
                 has_wide_skirt = True
+                detected_skirt_hem_z = min(detected_skirt_hem_z, zmin)
+                detected_skirt_max_x = max(detected_skirt_max_x, float(np.percentile(np.abs(wpos[wcomp, 0] - cx), 98)))
                 for wi in wcomp:
                     skirt_verts.update(w_to_verts[wi])
                 break
     # When a wide single-tube skirt exists, also include ALL accompanying skirt/apron/petticoat/lace/ribbon
-    # sub-components below hips that do NOT reach down to the ankles/feet (never splits apron/lace L vs R UpperLeg!).
+    # sub-components strictly inside the skirt's own Z and X envelope (NEVER ankle socks OR outboard sleeve charms!).
     if has_wide_skirt:
+        accompany_z_floor = max(0.16 * h_sc_approx, detected_skirt_hem_z - 0.04)
         for wcomp in all_wcomps:
             zs = wpos[wcomp, 2]
             zmin, zmax = float(zs.min()), float(zs.max())
-            if zmin >= uleg_z + 0.02:
+            if zmin >= uleg_z + 0.02 or zmax > hips_z + 0.28 * h_sc_approx:
+                continue
+            if zmin < accompany_z_floor:
                 continue
             xs_abs = np.abs(wpos[wcomp, 0] - cx)
-            is_leg_shoe_comp = (zmin < 0.14 * h_sc_approx) and (float(np.percentile(xs_abs, 95)) < 0.16 * h_sc_approx)
-            if not is_leg_shoe_comp and zmin > 0.10 * h_sc_approx:
+            if float(np.median(xs_abs)) > detected_skirt_max_x + 0.02:
+                continue
+            is_leg_shoe_comp = (zmin < 0.18 * h_sc_approx) and (float(np.percentile(xs_abs, 95)) < 0.16 * h_sc_approx)
+            if not is_leg_shoe_comp:
                 for wi in wcomp:
                     skirt_verts.update(w_to_verts[wi])
     return skirt_verts
@@ -5077,6 +5188,68 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
     skirt_verts = detect_skirt_components(P, E, cx, hips_p.z, uleg_z)
     hips_col = names.index(hips_bone) if hips_bone in names else 0
 
+    # Topological 0.2mm-welded flood-fill for hanging Furisode sleeve panels:
+    # captures 100% of each hanging sleeve (even inner drape edges near waist!) while NEVER stealing skirt/leg verts!
+    furisode_verts: set[int] = set()
+    if furisode_arm and N > 0:
+        _, fweld = np.unique(np.rint(P * 5000.0).astype(np.int64), axis=0, return_inverse=True)
+        fweld = fweld.reshape(-1)
+        fnw = int(fweld.max()) + 1
+        fadj = [[] for _ in range(fnw)]
+        for a, b in E:
+            wa, wb = int(fweld[int(a)]), int(fweld[int(b)])
+            if wa != wb:
+                fadj[wa].append(wb)
+                fadj[wb].append(wa)
+        fw_to_v = [[] for _ in range(fnw)]
+        for vi, wi in enumerate(fweld):
+            fw_to_v[int(wi)].append(vi)
+        fw_pos = np.zeros((fnw, 3), dtype=np.float64)
+        fw_pos[fweld] = P
+        is_sk_w = np.zeros(fnw, dtype=bool)
+        for vi in skirt_verts:
+            is_sk_w[int(fweld[vi])] = True
+        el_x_fw = anat["elbow_x"]
+        # Seed strictly on outer sleeve tube at arm height; walk ONLY through non-skirt verts outboard of torso!
+        seed_w = [
+            wi for wi in range(fnw)
+            if (not is_sk_w[wi])
+            and abs(fw_pos[wi, 0] - cx) > (sh_x + 0.16 * arm_len)
+            and (arm_z - 0.08 * h_scale) < fw_pos[wi, 2] < (arm_z + 0.08 * h_scale)
+        ]
+        fvis = np.zeros(fnw, dtype=bool)
+        stk = []
+        for s_w in seed_w:
+            if not fvis[s_w]:
+                fvis[s_w] = True
+                stk.append(s_w)
+        # Barrier: never cross into torso/chest/legs inboard of sh_x + 0.05*arm_len below arm height
+        inboard_bar = sh_x + 0.05 * arm_len
+        while stk:
+            u = stk.pop()
+            for nb in fadj[u]:
+                if fvis[nb] or is_sk_w[nb]:
+                    continue
+                if fw_pos[nb, 2] < (arm_z - furisode_z_below) or fw_pos[nb, 2] > (arm_z + arm_z_above):
+                    continue
+                if abs(fw_pos[nb, 0] - cx) < inboard_bar:
+                    continue
+                # Never cross from left arm to right arm across cx
+                if (fw_pos[nb, 0] - cx) * (fw_pos[u, 0] - cx) <= 0.0:
+                    continue
+                fvis[nb] = True
+                stk.append(nb)
+        for wi in np.flatnonzero(fvis):
+            if fw_pos[wi, 2] < arm_z - 0.04 * h_scale:
+                furisode_verts.update(fw_to_v[int(wi)])
+        log(f"furisode_verts topologically isolated: {len(furisode_verts)} verts (skirt_verts={len(skirt_verts)})")
+
+    l_ua_col = names.index(hnames["leftUpperArm"]) if ("leftUpperArm" in hnames and hnames["leftUpperArm"] in names) else -1
+    r_ua_col = names.index(hnames["rightUpperArm"]) if ("rightUpperArm" in hnames and hnames["rightUpperArm"] in names) else -1
+    l_la_col = names.index(hnames["leftLowerArm"]) if ("leftLowerArm" in hnames and hnames["leftLowerArm"] in names) else -1
+    r_la_col = names.index(hnames["rightLowerArm"]) if ("rightLowerArm" in hnames and hnames["rightLowerArm"] in names) else -1
+    el_x_tw = anat["elbow_x"]
+
     W = np.zeros((N, n_groups), dtype=np.float32)
     v_domains = []
 
@@ -5132,13 +5305,30 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
         # Draped back hood stays in torso domain (NEVER hijacked by arm_L/arm_R!)
         in_back_hood = isolate_back_hood and (q.y > arm_y + hood_y_offset) and (ax < sh_x + hood_x_margin) and (q.z > hood_min_z)
 
+        # Hanging Furisode Sleeve Curtain: 100% pure smooth UpperArm->LowerArm blend (ZERO Finger/Hand/Leg/Skirt contamination!)
+        in_furisode_tail = (i in furisode_verts) or (
+            furisode_arm and (i not in skirt_verts) and (ax > furisode_x_min) and (arm_z - furisode_z_below) < q.z <= (arm_z - arm_z_below)
+        )
+        if in_furisode_tail and (not in_back_hood):
+            ua_c = l_ua_col if is_left else r_ua_col
+            la_c = l_la_col if is_left else r_la_col
+            if ua_c >= 0 and la_c >= 0:
+                # Smooth 1D ramp across elbow from UpperArm (inner puff/armpit) to 100% LowerArm (hanging sleeve panel)
+                t_el = max(0.0, min(1.0, (ax - (sh_x + 0.14 * arm_len)) / max(el_x_tw - sh_x, 0.04)))
+                t_el = t_el * t_el * (3.0 - 2.0 * t_el)
+                W[i, ua_c] = 1.0 - t_el
+                W[i, la_c] = t_el
+            elif la_c >= 0:
+                W[i, la_c] = 1.0
+            else:
+                W[i, hips_col] = 1.0
+            v_domains.append("arm_L" if is_left else "arm_R")
+            continue
+
         # Arm domain: strictly near arm height (arm_z - arm_z_below .. arm_z + arm_z_above) so flared skirts NEVER catch arm weights!
-        # In furisode_mode, outboard hanging sleeve panels (ax > furisode_x_min, non-skirt) extend down to arm_z - furisode_z_below.
-        in_furisode_tail = furisode_arm and (ax > furisode_x_min) and (arm_z - furisode_z_below) < q.z <= (arm_z - arm_z_below)
         if (not in_back_hood) and (
             (q - hand_pt).length < 0.13 * h_scale
             or (ax > sh_x * arm_x_ratio and (arm_z - arm_z_below) < q.z < (arm_z + arm_z_above))
-            or in_furisode_tail
         ):
             dom = "arm_L" if is_left else "arm_R"
             tris, tree = dom_bvh[dom]
@@ -6443,7 +6633,25 @@ def make_secondary_chains(armature, names, module_objects, spec):
         outfit = module_objects.get("outfit_body", [])
         skirt_cfg = physics.get("skirt", {})
         if skirt_cfg.get("enabled", True) and outfit:
-            opts = np.vstack([world_coords_np(o) for o in outfit])
+            # Restrict skirt-hem measurement to actual Hips/skirt-weighted vertices so ruffled ankle socks
+            # and hanging furisode sleeves NEVER fool allow_long_skirt into stretching SEC_Skirt to the ankles!
+            opts_all = np.vstack([world_coords_np(o) for o in outfit])
+            opts_sk_list = []
+            for o_sk in outfit:
+                p_sk = world_coords_np(o_sk)
+                h_gi = {g.index for g in o_sk.vertex_groups if "hips" in g.name.lower()}
+                a_gi = {g.index for g in o_sk.vertex_groups if classify_group(g.name).startswith("arm_")}
+                l_gi = {g.index for g in o_sk.vertex_groups if classify_group(g.name).startswith("leg_")}
+                if h_gi:
+                    keep_sk = [
+                        vi for vi, v in enumerate(o_sk.data.vertices)
+                        if sum(g.weight for g in v.groups if g.group in h_gi) >= 0.25
+                        and sum(g.weight for g in v.groups if g.group in a_gi) < 0.25
+                        and sum(g.weight for g in v.groups if g.group in l_gi) < 0.50
+                    ]
+                    if keep_sk:
+                        opts_sk_list.append(p_sk[keep_sk])
+            opts = np.vstack(opts_sk_list) if opts_sk_list and sum(len(a) for a in opts_sk_list) >= 50 else opts_all
             z_waist = hips.z + float(skirt_cfg.get("waist_offset_torso", 0.14)) * torso_len
             allow_long = bool(skirt_cfg.get("allow_long_skirt", True))
             z_scan_floor = (anat["ankle_z"] + 0.12 * anat["shin_len"]) if allow_long else (uleg_z - 0.85 * thigh_len)
@@ -6459,6 +6667,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 radius = float(np.percentile(radii, 92))
             else:
                 z_hem, radius = z_hem_est, 0.24 * h_scale
+            log(f"skirt ring scan: skirt_pts={len(opts)} z_waist={z_waist:.3f} z_hem={z_hem:.3f} is_long={(z_waist - z_hem) > 0.35 * h_scale}")
             n_chains = int(skirt_cfg.get("chains", 8))
             is_long_skirt = (z_waist - z_hem) > 0.35 * h_scale
             n_sk_pts = int(skirt_cfg.get("bones_per_chain", 4 if is_long_skirt else 3)) + 1
@@ -6788,19 +6997,23 @@ def make_secondary_chains(armature, names, module_objects, spec):
             z_start_drop = float(sd_cfg.get("z_start_drop_m", (0.032 if furisode else 0.025) * h_scale))
             max_drop = float(sd_cfg.get("max_drop_m", (0.58 if furisode else 0.19) * h_scale))
             n_sd_bones = max(2, int(sd_cfg.get("bones", 4 if furisode else 2)))
-            sd_blend = float(sd_cfg.get("weight_blend", 0.90 if furisode else 0.50))
+            sd_blend = float(sd_cfg.get("weight_blend", 0.96 if furisode else 0.50))
             ext_past_wr = float(sd_cfg.get("extend_past_wrist_m", 0.24 * h_scale))
             for side, sign, ua_key, la_key in (
                 ("L", left_sign, "leftUpperArm", "leftLowerArm"),
                 ("R", -left_sign, "rightUpperArm", "rightLowerArm"),
             ):
                 sx_all = (opts[:, 0] - cx_sd) * sign
-                segs = [
-                    ("SleeveUpper", ua_key, sh_x_sd + 0.13 * arm_len, el_x_sd - 0.012 * h_scale),
-                    ("SleeveForearm", la_key, el_x_sd + 0.012 * h_scale, wr_x_sd + (0.015 * h_scale if furisode else -0.022 * h_scale)),
-                ]
                 if furisode:
-                    segs.append(("SleeveOuter", la_key, wr_x_sd + 0.015 * h_scale, wr_x_sd + ext_past_wr))
+                    # ONE cohesive hanging furisode curtain chain per arm (parented strictly to LowerArm so elbow bends NEVER tear one cloth sheet!)
+                    segs = [
+                        ("SleeveForearm", la_key, sh_x_sd + 0.12 * arm_len, wr_x_sd + ext_past_wr),
+                    ]
+                else:
+                    segs = [
+                        ("SleeveUpper", ua_key, sh_x_sd + 0.13 * arm_len, el_x_sd - 0.012 * h_scale),
+                        ("SleeveForearm", la_key, el_x_sd + 0.012 * h_scale, wr_x_sd - 0.022 * h_scale),
+                    ]
                 for seg_name, p_key, x0, x1 in segs:
                     if x1 - x0 < 0.04 * h_scale:
                         continue
@@ -7072,11 +7285,21 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         })
 
                 # Separate rigid clasp/buckle islands (e.g. hip flower clasps) from dangling pendant candidates
+                # Skip any island already owned by arm/furisode weights (sleeve charms stay on LowerArm/SleeveForearm!)
+                arm_gidxs_p = {g.index for g in obj_out.vertex_groups if classify_group(g.name).startswith("arm_")}
                 clasp_boxes = []
                 cand_islands = []
                 for isl in raw_islands:
                     if isl["z0"] < z_min_lim or isl["z1"] > z_max_lim:
                         continue
+                    if arm_gidxs_p:
+                        sample_vs = isl["verts"][::max(1, len(isl["verts"]) // 30)]
+                        arm_frac = sum(
+                            sum(g.weight for g in obj_out.data.vertices[vi_p].groups if g.group in arm_gidxs_p)
+                            for vi_p in sample_vs
+                        ) / max(len(sample_vs), 1)
+                        if arm_frac >= 0.35:
+                            continue
                     aspect = isl["dz"] / max(isl["dx"], isl["dy"], 1e-4)
                     if isl["dz"] >= min_dz and isl["dx"] <= max_dx and aspect >= min_aspect:
                         isl["aspect"] = aspect
@@ -7525,6 +7748,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         for obj in module_objects["outfit_body"]:
             pts_w = world_coords_np(obj)
             leg_gidxs = {g.index for g in obj.vertex_groups if classify_group(g.name).startswith("leg_")}
+            arm_gidxs = {g.index for g in obj.vertex_groups if classify_group(g.name).startswith("arm_")}
             hips_gidxs = {g.index for g in obj.vertex_groups if "hips" in g.name.lower()}
             for vi, w_arr in enumerate(pts_w):
                 z = float(w_arr[2])
@@ -7533,11 +7757,16 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 r_xy = math.hypot(float(w_arr[0]) - hips.x, float(w_arr[1]) - hips.y)
                 if r_xy < r_inner:
                     continue
-                # Skip interior stocking/leg vertices (pure leg weight with near-zero hips weight inside leg envelope)
+                v_grps = obj.data.vertices[vi].groups
+                # Strict domain guards: NEVER let SEC_Skirt hijack hanging furisode sleeves OR bare legs/socks!
+                if arm_gidxs:
+                    w_arm = sum(g.weight for g in v_grps if g.group in arm_gidxs)
+                    if w_arm > 0.20:
+                        continue
                 if leg_gidxs:
-                    w_leg = sum(g.weight for g in obj.data.vertices[vi].groups if g.group in leg_gidxs)
-                    w_hip = sum(g.weight for g in obj.data.vertices[vi].groups if g.group in hips_gidxs)
-                    if w_leg > 0.88 and w_hip < 0.04 and r_xy < 0.165:
+                    w_leg = sum(g.weight for g in v_grps if g.group in leg_gidxs)
+                    w_hip = sum(g.weight for g in v_grps if g.group in hips_gidxs)
+                    if (w_leg > 0.45 and w_hip < 0.30) or (w_leg > 0.88 and w_hip < 0.04 and r_xy < 0.165):
                         continue
                 z_ramp_frac = 0.24 if pure_spring_long else (0.38 if is_long_sk else 0.65)
                 t_z = max(0.0, min(1.0, (z_waist - z) / (skirt_span * z_ramp_frac)))
@@ -7776,6 +8005,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
     if sleeve_drape_chains and "outfit_body" in module_objects:
         for obj in module_objects["outfit_body"]:
             pts_w = world_coords_np(obj)
+            vg_id_to_name = {g.index: g.name for g in obj.vertex_groups}
             for c in sleeve_drape_chains:
                 sm = c["scope_meta"]
                 sign = float(sm["side_sign"])
@@ -7787,23 +8017,33 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                 z_bot = float(sm["z_bot"])
                 sd_blend = float(sm.get("max_blend", 0.50))
                 is_furisode = bool(sm.get("furisode_mode", False))
+                side_is_left = c["label"].endswith("_L")
+                arm_allowed_bones = {
+                    names.get("leftUpperArm" if side_is_left else "rightUpperArm", ""),
+                    names.get("leftLowerArm" if side_is_left else "rightLowerArm", ""),
+                    names.get("leftHand" if side_is_left else "rightHand", ""),
+                }
                 z_span = max((arm_z_s - z_drop) - z_bot, 0.04)
                 x_span = max(x1 - x0, 0.04)
                 pts = [(c["bones"][i], Vector(c["points"][i])) for i in range(len(c["bones"]))]
-                sigma = 0.075 if is_furisode else 0.065
+                sigma = 0.085 if is_furisode else 0.065
                 for vi, w_arr in enumerate(pts_w):
                     sx = (float(w_arr[0]) - cx_s) * sign
                     if sx < x0 or sx > x1:
                         continue
                     wz = float(w_arr[2])
-                    if wz >= arm_z_s - z_drop or wz < z_bot - (0.045 if is_furisode else 0.025):
+                    if wz >= arm_z_s - z_drop or wz < z_bot - (0.24 if is_furisode else 0.025):
                         continue
+                    v_obj = obj.data.vertices[vi]
                     if is_furisode:
-                        # Smooth vertical ramp into silky hanging furisode tail (no tight X-edge pinch!)
+                        # Strict arm-domain guard: NEVER let furisode SpringBone steal skirt/hips/leg/torso vertices!
+                        arm_w = sum(g.weight for g in v_obj.groups if vg_id_to_name.get(g.group, "") in arm_allowed_bones)
+                        if arm_w < 0.45:
+                            continue
+                        # Smooth vertical ramp into ONE unified hanging silk curtain (outer hem u_x->1.0 is FREE, NEVER pinned to LowerArm!)
                         t_z = min(1.0, max(0.0, ((arm_z_s - z_drop) - wz) / max(0.075 * max(z_span / 0.35, 0.6), 0.055)))
                         u_x = (sx - x0) / x_span
-                        t_x = min(1.0, u_x / 0.14) * min(1.0, (1.0 - u_x) / 0.14) if u_x < 0.14 or u_x > 0.86 else 1.0
-                        t_x = max(t_x, 0.35)
+                        t_x = max(0.55, min(1.0, u_x / 0.12)) if u_x < 0.12 else 1.0
                         blend_f = t_x * (t_z ** 1.15) * sd_blend
                     else:
                         # Smooth window fading to 0 at segment ends (shoulder/elbow/wrist) & top of arm!
@@ -7816,7 +8056,7 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                     w = Vector(w_arr)
                     sw = {b: math.exp(-((w - p).length ** 2) / (2 * sigma * sigma)) for b, p in pts}
                     tot = sum(sw.values())
-                    if tot > 1e-8 and apply_to_vertex(obj, obj.data.vertices[vi], {b: val / tot for b, val in sw.items()}, blend_f):
+                    if tot > 1e-8 and apply_to_vertex(obj, v_obj, {b: val / tot for b, val in sw.items()}, blend_f):
                         changed += 1
 
     # 9. Hoodie Drawstrings -> scoped strictly to verified cord vertices (ZERO chest / logo warping!)
@@ -11752,16 +11992,13 @@ def main():
         elif label.startswith("SleeveUpper") or label.startswith("SleeveForearm") or label.startswith("SleeveOuter"):
             physics_cfg = dict(physics.get("sleeve_drape", {}))
             if bool(physics_cfg.get("furisode_mode", False)):
-                physics_cfg.setdefault("stiffness", 0.26)
-                physics_cfg.setdefault("stiffness_tip", 0.14)
-                physics_cfg.setdefault("drag", 0.36)
-                physics_cfg.setdefault("gravity_power", 0.45)
-                physics_cfg.setdefault("hit_radius", 0.016)
-                groups = [
-                    collider_groups[g]
-                    for g in ("HairSkirtCore", "UpperThighs")
-                    if g in collider_groups
-                ]
+                physics_cfg.setdefault("stiffness", 0.18)
+                physics_cfg.setdefault("stiffness_tip", 0.08)
+                physics_cfg.setdefault("drag", 0.42)
+                physics_cfg.setdefault("gravity_power", 0.68)
+                physics_cfg.setdefault("hit_radius", 0.014)
+                # Keep cohesive furisode curtain free of tight hip/thigh collider pinching (prevents origami crumpling!)
+                groups = []
             else:
                 physics_cfg.setdefault("stiffness", 0.64)
                 physics_cfg.setdefault("drag", 0.48)

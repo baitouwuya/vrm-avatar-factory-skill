@@ -148,7 +148,7 @@
       "texture_resolution": "8K",
       "face_limit": 50000,
       "rotation_deg": [0, 0, -90],
-      "cut_interleg_bridges": false,
+      "cut_interleg_bridges": true,
       "midriff_exposed": false,
       "subdivide_long_skirt_edges": true,
       "skirt_max_edge_m": 0.044,

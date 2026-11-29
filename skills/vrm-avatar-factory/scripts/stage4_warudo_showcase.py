@@ -64,7 +64,7 @@ STUDIO_PALE = (242, 236, 210)
 BEATS = (
     (0.0, "reveal", "01 / REVEAL", "agia_idle_concern_01_right_hand_front", 15.0, "GentleSmile"),
     (3.0, "wave", "02 / WAVE", "ka_idle16_wavehands", 0.0, "Cheerful"),
-    (7.0, "turntable", "03 / 360 TURNTABLE", "agia_idle_cute_01_hands_on_front", None, "CoolSmirk"),
+    (7.0, "turntable", "03 / 360 TURNTABLE", "agia_idle_cute_01_hands_on_front", None, "GentleSmile"),
     (12.8, "turn_left", "04 / WHIP LEFT", "agia_layer_turn_left_01", 0.0, "PlayfulSurprised"),
     (15.5, "turn_right", "05 / WHIP RIGHT", "agia_layer_turn_right_01", 0.0, "PlayfulSurprised"),
     (18.0, "dance", "06 / DANCE PHYSICS", "short_dance_01", 0.0, "Cheerful"),
@@ -78,34 +78,35 @@ EXPRESSION_CUES = (
 )
 
 # Default VRM 1.0 / VRoid Face expression library (overridden/extended by character_spec.json vrm_expressions.custom)
+# Carefully tuned without Fcl_EYE_Spread or stacked MTH_Joy+MTH_Fun so both standard and Chibi VRoid faces stay cute and natural.
 DEFAULT_EXPRESSIONS: dict[str, dict] = {
     "GentleSmile": {
         "disable_blink": False,
-        "binds": {"Fcl_EYE_Fun": 0.28, "Fcl_BRW_Fun": 0.35, "Fcl_MTH_Fun": 0.58, "Fcl_MTH_Up": 0.32},
+        "binds": {"Fcl_EYE_Fun": 0.18, "Fcl_BRW_Fun": 0.25, "Fcl_MTH_Fun": 0.38, "Fcl_MTH_Up": 0.22},
     },
     "Cheerful": {
         "disable_blink": False,
-        "binds": {"Fcl_EYE_Fun": 0.42, "Fcl_EYE_Spread": 0.15, "Fcl_BRW_Joy": 0.55, "Fcl_MTH_Joy": 0.72, "Fcl_MTH_Fun": 0.25},
+        "binds": {"Fcl_EYE_Fun": 0.26, "Fcl_BRW_Joy": 0.38, "Fcl_MTH_Joy": 0.48},
     },
     "CoolSmirk": {
         "disable_blink": False,
-        "binds": {"Fcl_EYE_Natural": 0.25, "Fcl_EYE_Angry": 0.22, "Fcl_BRW_Fun": 0.32, "Fcl_BRW_Angry": 0.26, "Fcl_MTH_Up": 0.52, "Fcl_MTH_Fun": 0.42},
+        "binds": {"Fcl_EYE_Natural": 0.22, "Fcl_BRW_Fun": 0.30, "Fcl_MTH_Up": 0.45, "Fcl_MTH_Fun": 0.32},
     },
     "PlayfulSurprised": {
         "disable_blink": False,
-        "binds": {"Fcl_EYE_Surprised": 0.62, "Fcl_EYE_Spread": 0.28, "Fcl_BRW_Surprised": 0.78, "Fcl_MTH_Surprised": 0.48, "Fcl_MTH_Small": 0.28},
+        "binds": {"Fcl_EYE_Surprised": 0.28, "Fcl_BRW_Surprised": 0.45, "Fcl_MTH_Surprised": 0.36, "Fcl_MTH_Small": 0.18},
     },
     "Wink": {
         "disable_blink": True,
-        "binds": {"Fcl_EYE_Joy_L": 1.0, "Fcl_EYE_Spread": 0.22, "Fcl_BRW_Joy": 0.60, "Fcl_MTH_Joy": 0.62, "Fcl_MTH_Fun": 0.30},
+        "binds": {"Fcl_EYE_Joy_L": 0.92, "Fcl_BRW_Joy": 0.38, "Fcl_MTH_Joy": 0.42},
     },
     "WinkLeft": {
         "disable_blink": True,
-        "binds": {"Fcl_EYE_Joy_L": 1.0, "Fcl_EYE_Spread": 0.22, "Fcl_BRW_Joy": 0.55, "Fcl_MTH_Fun": 0.55, "Fcl_MTH_Joy": 0.45},
+        "binds": {"Fcl_EYE_Joy_L": 0.92, "Fcl_BRW_Joy": 0.38, "Fcl_MTH_Fun": 0.42},
     },
     "WinkRight": {
         "disable_blink": True,
-        "binds": {"Fcl_EYE_Joy_R": 1.0, "Fcl_EYE_Spread": 0.22, "Fcl_BRW_Joy": 0.55, "Fcl_MTH_Fun": 0.55, "Fcl_MTH_Joy": 0.45},
+        "binds": {"Fcl_EYE_Joy_R": 0.92, "Fcl_BRW_Joy": 0.38, "Fcl_MTH_Fun": 0.42},
     },
 }
 
