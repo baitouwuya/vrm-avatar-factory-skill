@@ -84,5 +84,61 @@
         ]
       }
     }
+  },
+  "face_presets": {
+    "chibi_qversion_face": {
+      "description": "True Q-version / Chibi anime face (大脑袋高额头 + 低眼位大圆眼 + 短下巴圆润包子小脸 + 小巧鼻嘴). ALWAYS apply together with chibi_super_4head so the face does NOT look like a blown-up teenager!",
+      "params": {
+        "domain": "face",
+        "changes": [
+          { "id": "face/EyeSet/000", "value": 0.65 },
+          { "id": "face/EyeSet/001", "value": 1.0 },
+          { "id": "face/EyeSet/002", "value": -0.95 },
+          { "id": "face/EyeSet/003", "value": 0.16 },
+          { "id": "face/EyeSet/004", "value": 0.06 },
+          { "id": "face/EyeSet/005", "value": -0.08 },
+          { "id": "face/EyeSet/008", "value": -0.35 },
+          { "id": "face/EyeSet/015", "value": 0.50 },
+          { "id": "face/EyeSet/016", "value": 0.80 },
+          { "id": "face/EyeSet/020", "value": -0.85 },
+          { "id": "face/EyeSet/024", "value": -0.45 },
+          { "id": "face/Nose/000", "value": -0.75 },
+          { "id": "face/Nose/002", "value": -0.60 },
+          { "id": "face/Nose/007", "value": -0.95 },
+          { "id": "face/MouthLine/000", "value": -0.85 },
+          { "id": "face/MouthLine/001", "value": -0.35 },
+          { "id": "face/MouthLine/002", "value": -0.10 },
+          { "id": "face/MouthLine/004", "value": 45 },
+          { "id": "face/Skin/000", "value": -0.85 },
+          { "id": "face/Skin/006", "value": -0.15 },
+          { "id": "face/Skin/008", "value": -0.12 },
+          { "id": "face/Skin/009", "value": 0.12 },
+          { "id": "face/Skin/011", "value": 0.50 },
+          { "id": "face/Skin/013", "value": -0.55 },
+          { "id": "face/Skin/014", "value": 0.58 }
+        ]
+      }
+    },
+    "anime_cute_face": {
+      "description": "Balanced cute anime girl face (low-set large eyes, compact chin, gentle cheek curve).",
+      "params": {
+        "domain": "face",
+        "changes": [
+          { "id": "face/EyeSet/000", "value": 0.42 },
+          { "id": "face/EyeSet/001", "value": 0.85 },
+          { "id": "face/EyeSet/002", "value": -0.75 },
+          { "id": "face/EyeSet/015", "value": 0.42 },
+          { "id": "face/EyeSet/016", "value": 0.72 },
+          { "id": "face/EyeSet/020", "value": -0.70 },
+          { "id": "face/Nose/000", "value": -0.65 },
+          { "id": "face/Nose/007", "value": -0.90 },
+          { "id": "face/MouthLine/000", "value": -0.75 },
+          { "id": "face/Skin/000", "value": -0.60 },
+          { "id": "face/Skin/011", "value": 0.30 },
+          { "id": "face/Skin/013", "value": -0.35 },
+          { "id": "face/Skin/014", "value": 0.38 }
+        ]
+      }
+    }
   }
 }

@@ -257,6 +257,7 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
             "arm_span_over_height": round(arm_span_px / float(body_h), 3),
         },
         "closest_preset": closest_preset,
+        "recommended_face_preset": "chibi_qversion_face" if is_super_chibi else "anime_cute_face",
         "recommended_height_cm": height_cm,
         "recommended_vroid_params": vroid_params,
         "recommended_chibi_reproportion": recommended_chibi_reproportion,

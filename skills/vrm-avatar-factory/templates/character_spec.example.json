@@ -21,6 +21,14 @@
     "arm_len_scale": 0.86,
     "hand_scale": 1.04
   },
+  "chibi_face_sculpt": {
+    "enabled": false,
+    "lower_face_scale": 0.78,
+    "cranium_dome_scale": 1.06,
+    "cheek_roundness": 0.12,
+    "chin_blunt": 0.24,
+    "face_width_scale": 0.94
+  },
   "custom_face_textures": {
     "heterochromia": {
       "enabled": false,
@@ -33,29 +41,24 @@
   "fit_overrides": {
     "hide_base_head": false,
     "base_clearance_m": 0.004,
-    "neck_keep_below_m": 0.055,
-    "neck_keep_radius_m": 0.062,
     "seat_front_overhang": true,
     "front_seat_min_alpha": 0.85,
     "bangs_clearance_m": 0.014,
     "cranium_tuck_m": 0.016,
     "crown_tuck_m": 0.022,
     "hair_ears": {
+      "auto_scale_by_chroma_face": true,
+      "cap_height_ratio": 1.06,
+      "anchor_by_chroma_face": true,
+      "anchor_front_face_only": true,
       "anchor_x_by_chroma_chin": true,
       "scale_xyz": [1.0, 1.0, 1.0],
       "back_hair_drape": {
         "enabled": true,
         "full_body_outfit_clearance": true,
-        "front_tendril_trim_z_m": 1.18,
-        "front_tendril_taper_m": 0.042,
         "comb_back_hair": {
           "enabled": true,
-          "z_top_m": 1.405,
-          "z_full_m": 1.235,
-          "rear_margin_m": 0.030,
-          "lowered_arm_extra_m": 0.028,
-          "flank_sweep_m": 0.024,
-          "x_gather_ratio": 0.44
+          "x_gather_ratio": 0.42
         }
       }
     }
@@ -73,7 +76,7 @@
     }
   },
   "physics_spec": {
-    "gravity_dir": [0, -1, 0],
+    "gravity_dir": [0, 0, -1],
     "post_smooth_iters": 6,
     "bob_hair": {
       "enabled": true,
@@ -164,8 +167,16 @@
     },
     {
       "name": "hair_ears",
+      "anchor_mode": "head_wig",
+      "weight_domain": "head",
       "operation": "multiview-to-model",
       "turnaround_mode": "pixel_locked_head",
+      "strip_mannequin_face": true,
+      "face_strip": {
+        "mode": "chroma_green",
+        "min_green_excess": 0.14,
+        "min_green_sat": 0.22
+      },
       "geometry_model": "P2-20260801",
       "texture_model": "v3.5-20260815",
       "texture_resolution": "4K",

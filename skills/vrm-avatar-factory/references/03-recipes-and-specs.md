@@ -262,7 +262,7 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
     }
   },
   "physics_spec": {
-    "gravity_dir": [0, -1, 0],
+    "gravity_dir": [0, 0, -1],
     "bob_hair": {
       "enabled": true,
       "chains": 10,
@@ -299,9 +299,9 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
 
 ---
 
-## 9. Q-Version / Chibi Recipe (3.2–4.2 Head Ratio + Furisode Sleeves + Curved Tail + Exposed Midriff + Heterochromia)
+## 9. Q-Version / Chibi Recipe (3.2–4.2 Head Ratio + Mochi Chibi Face + Auto-Aligned Hair + Furisode + Curved Tail + Exposed Midriff + Heterochromia)
 
-Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-dives/chibi-qversion-playbook.md`](./deep-dives/chibi-qversion-playbook.md):
+Use with Stage 0B `presets.chibi_super_4head` (`126 cm`) **AND** `face_presets.chibi_qversion_face` (from `config/vroid_proportion_presets.json`). Full details in [`deep-dives/chibi-qversion-playbook.md`](./deep-dives/chibi-qversion-playbook.md):
 
 ```json
 {
@@ -313,6 +313,14 @@ Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-
     "leg_z_scale": 0.82,
     "arm_len_scale": 0.86,
     "hand_scale": 1.04
+  },
+  "chibi_face_sculpt": {
+    "enabled": true,
+    "lower_face_scale": 0.78,
+    "cranium_dome_scale": 1.06,
+    "cheek_roundness": 0.12,
+    "chin_blunt": 0.24,
+    "face_width_scale": 0.94
   },
   "custom_face_textures": {
     "heterochromia": {
@@ -326,6 +334,10 @@ Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-
   "fit_overrides": {
     "outfit_body": {
       "sleeve_align_mode": "top_surface"
+    },
+    "hair_ears": {
+      "auto_scale_by_chroma_face": true,
+      "cap_height_ratio": 1.06
     }
   },
   "modules": [
@@ -341,12 +353,20 @@ Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-
       }
     },
     {
+      "name": "hair_ears",
+      "anchor_mode": "head_wig",
+      "weight_domain": "head",
+      "strip_mannequin_face": true,
+      "face_strip": { "mode": "chroma_green" }
+    },
+    {
       "name": "tail",
       "operation": "multiview-to-model",
       "weight_domain": "tail"
     }
   ],
   "physics_spec": {
+    "gravity_dir": [0, 0, -1],
     "sleeve_drape": {
       "enabled": true,
       "furisode_mode": true,
@@ -362,4 +382,7 @@ Use with Stage 0B `chibi_super_4head` preset (`126 cm`). Full details in [`deep-
   }
 }
 ```
-> **Note**: In `heterochromia`, `left_hex` is the **character's anatomical Left Eye** (viewer's right in front view), and `right_hex` is the **character's anatomical Right Eye** (viewer's left in front view). `midriff_exposed: true` automatically skips `seal_skirt_waist_gap` and protects VRoid `Body` belly skin.
+> **CRITICAL**:
+> - **NEVER manually guess `wig_height_mult`** on long-hair or tall-eared wigs — `auto_scale_by_chroma_face: true` measures the chroma mannequin's `chin -> central skull-cap crown` directly (`< 2%` error on Run #1 across all hairstyles/heights)!
+> - **NEVER write `"gravity_dir": [0, -1, 0]`** in Blender specs — Blender uses Z-up **`[0, 0, -1]`** (which exports to VRM 1.0 glTF Y-up `[0, -1, 0]`).
+> - In `heterochromia`, `left_hex` is the **character's anatomical Left Eye** (viewer's right in front view), and `right_hex` is the **character's anatomical Right Eye** (viewer's left in front view). `midriff_exposed: true` automatically skips `seal_skirt_waist_gap` and protects VRoid `Body` belly skin.

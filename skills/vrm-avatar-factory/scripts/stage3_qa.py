@@ -397,7 +397,10 @@ def stitch(path: Path, manifest: dict, env_python: Path | None):
     manifest_path = path.with_suffix(".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     python = env_python if env_python and env_python.is_file() else Path(sys.executable)
-    result = subprocess.run([str(python), str(ROOT / "tools" / "stitch_contact_sheet.py"), "--manifest", manifest_path], capture_output=True, text=True)
+    stitch_script = Path(__file__).resolve().parent / "stitch_contact_sheet.py"
+    if not stitch_script.is_file():
+        stitch_script = ROOT / "tools" / "stitch_contact_sheet.py"
+    result = subprocess.run([str(python), str(stitch_script), "--manifest", manifest_path], capture_output=True, text=True)
     if result.returncode:
         log("contact sheet stitch failed", result.stdout, result.stderr)
         raise RuntimeError("contact sheet stitch failed")
@@ -1999,6 +2002,65 @@ def evaluate_effective_physics_sway(sanity: dict, physics_metrics: list[dict]) -
     }
 
 
+def evaluate_visible_hand_integrity(armature, objects, pb, glb_mat_map: dict[str, dict]) -> dict:
+    """Hard gate verifying BOTH left and right hands have visible geometry (either VRoid Body fingers
+    or a gloved outfit shell). Catches mutual-deletion bugs where strip_arms=True strips Tripo hands
+    AND fit_overrides.occlude_hand_sides hides VRoid base hands simultaneously!"""
+    hips_pb = pb.get("hips")
+    cx = float((armature.matrix_world @ armature.data.bones[hips_pb.name].head_local).x) if (hips_pb and hips_pb.name in armature.data.bones) else 0.0
+
+    side_targets: dict[str, tuple[Vector, float]] = {}
+    for side, key in (("left", "lhand"), ("right", "rhand")):
+        h_pb = pb.get(key)
+        if not h_pb or h_pb.name not in armature.data.bones:
+            continue
+        b = armature.data.bones[h_pb.name]
+        head_w = armature.matrix_world @ b.head_local
+        side_sign = 1.0 if (float(head_w.x) - cx) >= 0.0 else -1.0
+        side_targets[side] = (head_w, side_sign)
+
+    counts = {side: {"total_verts": 0, "body_verts": 0, "garment_verts": 0} for side in side_targets}
+    for obj in objects:
+        if obj.type != "MESH" or is_face_mesh(obj) or is_hair_mesh(obj):
+            continue
+        me = obj.data
+        if not me or not me.polygons:
+            continue
+        mats = list(me.materials)
+        n_mats = len(mats)
+        hidden_flags = [is_hidden_material(m, glb_mat_map) for m in mats]
+        vis_verts: set[int] = set()
+        for poly in me.polygons:
+            mi = poly.material_index
+            if 0 <= mi < n_mats and hidden_flags[mi]:
+                continue
+            for vi in poly.vertices:
+                vis_verts.add(int(vi))
+        if not vis_verts:
+            continue
+        is_body = is_base_body_mesh(obj)
+        mw = obj.matrix_world
+        for vi in vis_verts:
+            w = mw @ me.vertices[vi].co
+            for side, (hand_w, side_sign) in side_targets.items():
+                dx_out = (float(w.x) - float(hand_w.x)) * side_sign
+                if dx_out >= -0.005 and abs(float(w.z) - float(hand_w.z)) < 0.085 and abs(float(w.y) - float(hand_w.y)) < 0.085:
+                    counts[side]["total_verts"] += 1
+                    if is_body:
+                        counts[side]["body_verts"] += 1
+                    else:
+                        counts[side]["garment_verts"] += 1
+
+    min_verts = 80
+    missing_sides = [side for side, info in counts.items() if info["total_verts"] < min_verts]
+    return {
+        "passed": len(missing_sides) == 0,
+        "min_verts_per_hand": min_verts,
+        "missing_hand_sides": missing_sides,
+        "per_side": counts,
+    }
+
+
 def build_input_vs_output_sheet(spec_path: Path | None, vrm_front_png: Path, out_png: Path, env_python: Path | None) -> str | None:
     """Build a 6-panel Input-vs-Final-VRM comparison sheet (Full + Face/Collar, side-by-side & 50/50 overlay)."""
     if not spec_path or not spec_path.exists() or not vrm_front_png.exists() or not env_python or not env_python.exists():
@@ -2105,6 +2167,7 @@ def main():
     natural_pose_max_deflection_deg, impulse_penetration_m, dynamic_spring_safety = evaluate_dynamic_spring_safety(armature, pb)
     hair_forehead_gap = evaluate_hair_forehead_gap(armature, objects, glb_mat_map)
     effective_physics_sway = evaluate_effective_physics_sway(sanity, physics_metrics)
+    visible_hand_integrity = evaluate_visible_hand_integrity(armature, objects, pb, glb_mat_map)
     cmp_png = build_input_vs_output_sheet(args.spec, args.outdir / "textured_Front.png", args.outdir / "qa_input_vs_output.png", env_python)
 
     high_contrast_qa = None
@@ -2186,6 +2249,12 @@ def main():
             f"effective_physics_sway frozen: impulse_delta_deg={effective_physics_sway['impulse_delta_deg']:.2f}deg < 3.0deg"
         )
 
+    if not visible_hand_integrity["passed"]:
+        qa_failures.append(
+            f"missing_hands_detected: sides={visible_hand_integrity['missing_hand_sides']} "
+            f"(per_side={visible_hand_integrity['per_side']}; never combine strip_arms=true with occlude_hand_sides)"
+        )
+
     if isinstance(high_contrast_qa, dict) and "poses" in high_contrast_qa:
         hc_stand = high_contrast_qa["poses"].get("stand_72", {})
         hc_twist = high_contrast_qa["poses"].get("twist_wave", {})
@@ -2232,6 +2301,8 @@ def main():
         "dynamic_spring_safety": dynamic_spring_safety,
         "hair_forehead_gap": hair_forehead_gap,
         "effective_physics_sway": effective_physics_sway,
+        "visible_hand_integrity": visible_hand_integrity,
+        "missing_hand_sides": visible_hand_integrity["missing_hand_sides"],
         "high_contrast_qa": high_contrast_qa,
     }
     (args.outdir / "qa_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

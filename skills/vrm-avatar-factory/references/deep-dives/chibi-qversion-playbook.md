@@ -4,16 +4,16 @@ Load this guide whenever the input art is a **Q-version / Chibi character** (`< 
 
 ---
 
-## 1. Bridging VRoid's 4.4-Head Floor Down to True 3.2–4.0 Head Chibi
+## 1. Bridging VRoid's 4.4-Head Floor & Teen Face to True 3.2–4.0 Head Chibi (大脑袋高额头 + 低眼位 + 包子小脸)
 
-VRoid Studio's native sliders bottom out around **~4.4–4.5 head ratio** (`chibi_super_4head` preset in `config/vroid_proportion_presets.json`, `126 cm`, `body/WholeBody/003 = 1.0`, `021 = -0.95`). Attempting to push proportions further inside VRoid alone distorts shoulder/hip joints; conversely, leaving a 3.3-head character at 4.8 heads ruins the chibi silhouette.
+VRoid Studio's native body sliders bottom out around **~4.4–4.5 head ratio** (`chibi_super_4head`, `126 cm`), and its default female face has a long pointy teenage chin with eyes near the vertical midpoint. Scaling a teen head up without sculpting the face produces a giant tall mask instead of a cute chibi!
 
 ### Two-Stage Solution (Preserves 100% Native Face BlendShapes & `lookAt`!)
-1. **Stage 0A (`stage0_tpose_ref.py`)**: Automatically detects `effective_head_ratio < 4.55`, selects `chibi_super_4head`, and outputs a ready-to-use `recommended_chibi_reproportion` block.
-2. **Stage 2 (`chibi_reproportion` in `character_spec.json`)**: Runs `apply_chibi_reproportion()` right after loading the VRoid base VRM — **before** landmarks, weight transfer, and module fitting!
-   - Applies **one continuous coordinate map `W(x, y, z)`** identically to ALL base meshes (`Face`, `Body`, including **every Shape Key block — Basis + all 50+ morph targets**) AND all armature edit-bones, then re-grounds soles to `Z = 0.000`.
-   - Neck-to-head scale ramp sits strictly inside the neck tube below the chin, so 100% of Face/eyes/mouth receive pure affine scaling with zero eyeball drift or jaw shear.
-   - Arm compression scales only `[shoulder_x, wrist_x]` so chibi hands and fingers stay plump and undistorted (`hand_scale = 1.04`).
+1. **Stage 0B (VRoid Studio)**: Apply **BOTH** `presets.chibi_super_4head` (body) **AND** `face_presets.chibi_qversion_face` (low-set large round eyes `EyeSet/002 = -0.95`, short chin `Skin/000 = -0.85`, mochi cheeks `Skin/011 = +0.50, 014 = +0.58`, blunted chin tip `Skin/013 = -0.55`, tiny nose & smile) from `config/vroid_proportion_presets.json`.
+2. **Stage 2 (`chibi_reproportion` + `chibi_face_sculpt` in `character_spec.json`)**: Runs `apply_chibi_reproportion()` right after loading the VRoid base VRM — **before** landmarks, weight transfer, and module fitting!
+   - Applies **one continuous coordinate map `W(x, y, z)`** identically to ALL base meshes (`Face`, `Body`, including **every Shape Key block — Basis + all 58 morph targets**) AND all armature edit-bones, then re-grounds soles to `Z = 0.000`.
+   - `chibi_face_sculpt` (auto-enabled with `chibi_reproportion`, or standalone via `"chibi_face_sculpt": {"enabled": true}`) compacts the lower face (`lower_face_scale = 0.78`), subtly lifts the forehead (`cranium_dome_scale = 1.06`), rounds the lower cheeks (`cheek_roundness = 0.12`), blunts the V-chin (`chin_blunt = 0.24`), and narrows the face mask (`face_width_scale = 0.94`) for authentic **大脑袋高额头 + 低眼位 + 圆润包子小脸**.
+   - **Auto Chroma-Cap Hair Alignment (`auto_scale_by_chroma_face: true`, default ON)**: `fit_head_wig()` measures `chin -> central skull-cap crown` (`cap_z96`) directly on the green/cyan mannequin face cavity and scales to `1.06 × vroid_skull_h` (`< 2%` error on Run #1 across bob, waist-length wavy, cat-ear, and bunny-ear wigs — NEVER manually guess `wig_height_mult`!). `comb_back_hair` is 100% landmark-relative and hard-clamped below `chin_z + 0.012m` so it NEVER deforms the cranium.
 
 ```json
 "chibi_reproportion": {
@@ -24,6 +24,14 @@ VRoid Studio's native sliders bottom out around **~4.4–4.5 head ratio** (`chib
   "leg_z_scale": 0.82,
   "arm_len_scale": 0.86,
   "hand_scale": 1.04
+},
+"chibi_face_sculpt": {
+  "enabled": true,
+  "lower_face_scale": 0.78,
+  "cranium_dome_scale": 1.06,
+  "cheek_roundness": 0.12,
+  "chin_blunt": 0.24,
+  "face_width_scale": 0.94
 }
 ```
 

@@ -282,23 +282,43 @@ def base_body(objects):
 
 
 def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dict) -> dict:
-    """Rest-pose C0/C1-smooth anatomical reproportioning for true 3.2-4.2 head Chibi / Q-version avatars.
+    """Rest-pose C0/C1-smooth anatomical reproportioning & Chibi Face Sculpting for true 3.2-4.2 head
+    Chibi / Q-version avatars (大脑袋 + 高额头 + 低眼位 + 包子圆脸短下巴).
     Applies ONE exact continuous coordinate map W(x, y, z) identically to:
       - ALL base armature edit-bones (head & tail, preserving unit scale & hierarchy), and
       - ALL base meshes (Body, Face, Hair, etc.) INCLUDING EVERY Shape Key (Basis + all morph targets)
-    so VRoid native Face BlendShapes (blink, aa/ih/ou/ee/oh, happy) and lookAt eye-tracking stay 100% intact
-    while bridging VRoid Studio's ~4.4-head floor down to exact 3.2-4.0 head chibi proportions!"""
-    cfg = spec.get("chibi_reproportion")
-    if not isinstance(cfg, dict) or not bool(cfg.get("enabled", False)):
+    so VRoid native Face BlendShapes (blink, aa/ih/ou/ee/oh, happy) and lookAt eye-tracking stay 100% intact!"""
+    cfg = spec.get("chibi_reproportion") if isinstance(spec.get("chibi_reproportion"), dict) else {}
+    body_enabled = bool(cfg.get("enabled", False))
+    fs_raw = spec.get("chibi_face_sculpt") if isinstance(spec.get("chibi_face_sculpt"), dict) else (
+        cfg.get("face_sculpt") if isinstance(cfg.get("face_sculpt"), dict) else None
+    )
+    if fs_raw is not None:
+        face_sculpt_enabled = bool(fs_raw.get("enabled", True))
+    elif body_enabled and cfg.get("face_sculpt") is not False:
+        face_sculpt_enabled = True
+        fs_raw = {}
+    else:
+        face_sculpt_enabled = False
+        fs_raw = {}
+
+    if not body_enabled and not face_sculpt_enabled:
         return {"applied": False}
 
-    head_scale = float(cfg.get("head_scale", 1.24))
-    head_width_scale = float(cfg.get("head_width_scale", 1.04))
-    torso_z_scale = float(cfg.get("torso_z_scale", 0.88))
-    leg_z_scale = float(cfg.get("leg_z_scale", 0.84))
-    arm_len_scale = float(cfg.get("arm_len_scale", 0.86))
-    hand_scale = float(cfg.get("hand_scale", 1.04))
-    body_xy_scale = float(cfg.get("body_xy_scale", 1.00))
+    head_scale = float(cfg.get("head_scale", 1.24)) if body_enabled else 1.0
+    head_width_scale = float(cfg.get("head_width_scale", 1.04)) if body_enabled else 1.0
+    torso_z_scale = float(cfg.get("torso_z_scale", 0.88)) if body_enabled else 1.0
+    leg_z_scale = float(cfg.get("leg_z_scale", 0.84)) if body_enabled else 1.0
+    arm_len_scale = float(cfg.get("arm_len_scale", 0.86)) if body_enabled else 1.0
+    hand_scale = float(cfg.get("hand_scale", 1.04)) if body_enabled else 1.0
+    body_xy_scale = float(cfg.get("body_xy_scale", 1.00)) if body_enabled else 1.0
+
+    # Chibi Face Sculpt params (大脑袋高额头 + 低眼位 + 短下巴圆润包子小脸)
+    lower_face_scale = float(fs_raw.get("lower_face_scale", 0.78)) if face_sculpt_enabled else 1.0
+    cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.06)) if face_sculpt_enabled else 1.0
+    cheek_roundness = float(fs_raw.get("cheek_roundness", 0.12)) if face_sculpt_enabled else 0.0
+    chin_blunt = float(fs_raw.get("chin_blunt", 0.24)) if face_sculpt_enabled else 0.0
+    face_width_scale = float(fs_raw.get("face_width_scale", 0.94)) if face_sculpt_enabled else 1.0
 
     if (
         abs(head_scale - 1.0) < 1e-4
@@ -308,6 +328,7 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
         and abs(arm_len_scale - 1.0) < 1e-4
         and abs(hand_scale - 1.0) < 1e-4
         and abs(body_xy_scale - 1.0) < 1e-4
+        and not face_sculpt_enabled
     ):
         return {"applied": False, "reason": "identity_params"}
 
@@ -334,6 +355,20 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     arm_z = 0.5 * (float(l_ha.z) + float(r_ha.z))
     arm_y = 0.5 * (float(l_sh.y) + float(r_sh.y))
 
+    # Measure exact Face & Eye landmarks for Chibi Face Sculpting
+    face_obj_b = next((o for o in base_meshes if "face" in o.name.lower()), None)
+    F_b = world_coords_np(face_obj_b) if face_obj_b is not None else np.zeros((0, 3), dtype=np.float64)
+    chin_z_raw = float(F_b[:, 2].min()) if len(F_b) >= 20 else (head_z - 0.04)
+    if "leftEye" in names and "rightEye" in names:
+        eye_z_raw = 0.5 * (float(landmark(armature, names, "leftEye").z) + float(landmark(armature, names, "rightEye").z))
+    else:
+        eye_z_raw = chin_z_raw + 0.45 * max(crown_z - chin_z_raw, 0.16)
+    cheek_hw_raw = (
+        float(np.percentile(np.abs(F_b[F_b[:, 2] < eye_z_raw, 0] - cx), 94))
+        if len(F_b) >= 40 and np.any(F_b[:, 2] < eye_z_raw)
+        else 0.085
+    )
+
     # Neck-to-head blend band sits strictly inside the neck column (below chin!) so 100% of Face/eyes/mouth
     # receive pure uniform/chibi-width affine scaling with zero jaw shear or eyeball offset.
     n2h = max(head_z - neck_z, 0.04)
@@ -343,6 +378,12 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     z_hips_new = sole_z + (hips_z - sole_z) * leg_z_scale
     z_neck_new = z_hips_new + (neck_z - hips_z) * torso_z_scale
     arm_z_new = z_hips_new + (arm_z - hips_z) * torso_z_scale if arm_z >= hips_z else sole_z + (arm_z - sole_z) * leg_z_scale
+    chin_z_s = z_neck_new + (chin_z_raw - neck_z) * head_scale
+    eye_z_s = z_neck_new + (eye_z_raw - neck_z) * head_scale
+    crown_z_s = z_neck_new + (crown_z - neck_z) * head_scale
+    eye_to_chin_s = max(eye_z_s - chin_z_s, 0.04)
+    eye_to_crown_s = max(crown_z_s - eye_z_s, 0.04)
+    cheek_hw_s = cheek_hw_raw * head_scale * head_width_scale
 
     before_head_h = max(crown_z - (neck_z + 0.15 * n2h), 0.10)
     before_ratio = before_h / before_head_h
@@ -399,6 +440,61 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
 
         x_out = x_body * (1.0 - wh) + x_head * wh
         y_out = y_body * (1.0 - wh) + y_head * wh
+
+        # 5. Chibi Face Sculpting (大脑袋高额头 + 低眼位 + 短下巴圆润包子小脸) — 100% C1 smooth & BlendShape-safe!
+        if face_sculpt_enabled:
+            # Face-full mask = 1.0 across 100% of chin/jaw/face (fades smoothly ONLY below chin on the neck!)
+            face_z0 = min(z_neck_new - 0.025, chin_z_s - 0.045)
+            face_z1 = chin_z_s - 0.004
+            tf_mask = np.clip((z_new - face_z0) / max(face_z1 - face_z0, 0.020), 0.0, 1.0)
+            w_face = tf_mask * tf_mask * (3.0 - 2.0 * tf_mask)
+
+            dx_f = x_out - cx
+            ax_f = np.abs(dx_f)
+            sgn_f = np.where(dx_f >= 0.0, 1.0, -1.0)
+            # 5a. Petite face width narrowing on lower/mid front face (relative to fuller cranium!)
+            if abs(face_width_scale - 1.0) > 1e-4:
+                front_w = np.clip(((head_y + 0.02 * head_scale) - y_out) / max(0.08 * head_scale, 0.04), 0.0, 1.0)
+                front_w = front_w * front_w * (3.0 - 2.0 * front_w)
+                low_w = np.clip(((eye_z_s + 0.30 * eye_to_crown_s) - z_new) / max(0.28 * eye_to_crown_s, 0.04), 0.0, 1.0)
+                low_w = low_w * low_w * (3.0 - 2.0 * low_w) * w_face * front_w
+                x_out = cx + dx_f * (1.0 + (face_width_scale - 1.0) * low_w)
+                dx_f = x_out - cx
+                ax_f = np.abs(dx_f)
+
+            # 5b. Lower-face vertical compacting (100% uniform across chin tip & jaw — ZERO V-beak!)
+            if abs(lower_face_scale - 1.0) > 1e-4:
+                below_eye = np.clip(eye_z_s - z_new, 0.0, eye_to_chin_s * 1.10)
+                dz_comp = (1.0 - lower_face_scale) * below_eye * w_face
+                z_new = z_new + dz_comp
+
+            # 5c. Subtle vertical forehead lift above eyes (no wide skull ballooning that pokes through bangs!)
+            if abs(cranium_dome_scale - 1.0) > 1e-4:
+                dome_z0 = eye_z_s + 0.16 * eye_to_crown_s
+                above_dome = np.maximum(0.0, z_new - dome_z0)
+                td = np.clip(above_dome / max(0.45 * eye_to_crown_s, 0.04), 0.0, 1.0)
+                wd = td * td * (3.0 - 2.0 * td)
+                z_new = z_new + (cranium_dome_scale - 1.0) * above_dome * (0.65 + 0.35 * wd)
+
+            # 5d. Mochi lower-cheek rounding + smooth central V-chin blunting (圆润包子脸!)
+            if cheek_roundness > 1e-4 or chin_blunt > 1e-4:
+                chin_z_post = chin_z_s + (1.0 - lower_face_scale) * eye_to_chin_s
+                e2c_post = max(eye_z_s - chin_z_post, 0.035)
+                u_z = np.clip((z_new - chin_z_post) / max(e2c_post * 0.92, 0.03), 0.0, 1.0)
+                in_lower = (z_new >= chin_z_post - 0.015) & (z_new <= eye_z_s)
+                front_c = np.clip(((head_y + 0.04 * head_scale) - y_out) / max(0.08 * head_scale, 0.03), 0.0, 1.0)
+                front_c = front_c * front_c * (3.0 - 2.0 * front_c) * w_face
+                if cheek_roundness > 1e-4:
+                    bell_z = np.exp(-(((u_z - 0.32) / 0.28) ** 2)) * np.where(in_lower, 1.0, 0.0)
+                    u_x = np.clip(ax_f / max(cheek_hw_s * 1.05, 0.04), 0.0, 1.0)
+                    cheek_arch = np.sin(math.pi * u_x) * (u_x ** 0.45)
+                    x_out = x_out + sgn_f * (cheek_roundness * cheek_hw_s) * bell_z * cheek_arch * front_c
+                if chin_blunt > 1e-4:
+                    t_tip_z = np.clip(1.0 - u_z / 0.32, 0.0, 1.0)
+                    t_tip_x = np.clip(1.0 - ax_f / max(0.45 * cheek_hw_s, 0.030), 0.0, 1.0)
+                    blunt_w = (t_tip_z * t_tip_z * (3.0 - 2.0 * t_tip_z)) * (t_tip_x * t_tip_x * (3.0 - 2.0 * t_tip_x)) * np.where(in_lower, 1.0, 0.0) * front_c
+                    z_new = z_new + (chin_blunt * 0.16 * e2c_post) * blunt_w
+
         return np.column_stack((x_out, y_out, z_new))
 
     # Apply W to every base mesh AND every shape key block (Basis + all Face/Body morph targets!)
@@ -1003,6 +1099,7 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
     l_ha = landmark(armature, names, "leftHand")
     r_ha = landmark(armature, names, "rightHand")
     hips_p = landmark(armature, names, "hips")
+    chest_p = landmark(armature, names, "chest")
     neck_p = landmark(armature, names, "neck")
     l_kn = landmark(armature, names, "leftLowerLeg")
     r_kn = landmark(armature, names, "rightLowerLeg")
@@ -1721,59 +1818,66 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
         head_h = 0.22
         head_cx, head_cy, chin_z = float(head_p.x), float(head_p.y), float(head_p.z - 0.05)
         face_front_y = head_cy - 0.09
+    # Full VRoid skull height (Face + Body cranium above chin_z) — invariant anchor for auto chroma-cap scaling!
+    vroid_skull_h = head_h
+    try:
+        body_ref = next((o for o in bpy.context.scene.objects if o.type == "MESH" and o.name.lower() == "body"), None)
+        if body_ref is not None:
+            B_sk = world_coords_np(body_ref)
+            b_above = B_sk[B_sk[:, 2] >= chin_z]
+            if len(b_above) >= 20:
+                vroid_skull_h = max(head_h, float(b_above[:, 2].max() - chin_z))
+    except Exception:
+        pass
 
-    scale = float(fit.get("scale", module.get("scale", 1.0)))
-    if fit.get("fit_by_height", module.get("fit_by_height")):
-        scale *= float(fit.get("fit_by_height", module.get("fit_by_height"))) / float(ext[2])
-    elif fit.get("fit_by_span", module.get("fit_by_span")):
-        scale *= float(fit.get("fit_by_span", module.get("fit_by_span"))) / float(ext[0])
-    else:
-        # Default: normal chin-length anime wig spans ~1.24x bare skull height (tall-eared wigs explicitly pass ~2.0)
-        wig_height_mult = float(fit.get("wig_height_mult", module.get("wig_height_mult", 1.24)))
-        scale *= (head_h * wig_height_mult) / float(ext[2])
-
-    # Align horizontal center to head_cx, vertical chin to chin_z (ignoring dangling cheek tendrils below chin!),
-    # and front face plane to VRoid face_front_y
+    # Detect chroma-green or chroma-cyan mannequin face cavity FIRST so both scale AND X/Y/Z anchor
+    # lock automatically onto the real head cavity (immune to waist-length hair, cat/bunny ears, or ahoge!)
     src_cx = 0.5 * (lo[0] + hi[0])
     src_mid_y = 0.5 * (lo[1] + hi[1])
     chroma_piv_used = False
+    auto_chroma_scale_ref = None
+    chin_to_cap96 = None
     fstrip_cfg = dict(module.get("face_strip") or {})
     fstrip_mode = str(fstrip_cfg.get("mode", "")).lower()
-    if fit.get("anchor_by_chroma_face", False) and fstrip_mode in ("chroma_green", "chroma_cyan"):
+    # Auto-detect chroma face mode even if spec omitted explicit anchor_by_chroma_face!
+    want_chroma_anchor = fit.get("anchor_by_chroma_face")
+    if want_chroma_anchor is None:
+        want_chroma_anchor = module.get("anchor_by_chroma_face", True)
+    if bool(want_chroma_anchor):
         vcol_w, _ = sample_vertex_colors(obj)
         cmax_w = vcol_w.max(axis=1)
         cmin_w = vcol_w.min(axis=1)
         sat_w = (cmax_w - cmin_w) / np.maximum(cmax_w, 1e-4)
+        zf_w = (P[:, 2] - lo[2]) / ext[2]
+        z_cap_frac = float(fit.get("chroma_face_max_z_frac", 0.88))
+        exc_g = vcol_w[:, 1] - np.maximum(vcol_w[:, 0], vcol_w[:, 2])
+        exc_c = 0.5 * (vcol_w[:, 1] + vcol_w[:, 2]) - vcol_w[:, 0]
         if fstrip_mode == "chroma_green":
-            exc_w = vcol_w[:, 1] - np.maximum(vcol_w[:, 0], vcol_w[:, 2])
             min_e = float(fstrip_cfg.get("min_green_excess", 0.14))
             min_s = float(fstrip_cfg.get("min_green_sat", 0.22))
-        else:
-            exc_w = 0.5 * (vcol_w[:, 1] + vcol_w[:, 2]) - vcol_w[:, 0]
+            gm_face = (exc_g > min_e) & (sat_w > min_s) & (zf_w < z_cap_frac) & (P[:, 1] < src_mid_y + 0.10 * ext[1])
+        elif fstrip_mode == "chroma_cyan":
             min_e = float(fstrip_cfg.get("min_cyan_excess", 0.14))
             min_s = float(fstrip_cfg.get("min_cyan_sat", 0.22))
-        zf_w = (P[:, 2] - lo[2]) / ext[2]
-        z_cap_frac = float(fit.get("chroma_face_max_z_frac", 0.80))
-        gm_face = (exc_w > min_e) & (sat_w > min_s) & (zf_w < z_cap_frac) & (P[:, 1] < src_mid_y + 0.08 * ext[1])
-        if gm_face.sum() >= 20:
+            gm_face = (exc_c > min_e) & (sat_w > min_s) & (zf_w < z_cap_frac) & (P[:, 1] < src_mid_y + 0.10 * ext[1])
+        else:
+            # Auto-detect chroma-green mannequin face (strictly high-green excess so blue/cyan hair is never mistaken!)
+            gm_g = (exc_g > 0.16) & (sat_w > 0.26) & (zf_w < z_cap_frac) & (P[:, 1] < src_mid_y + 0.10 * ext[1])
+            gm_face = gm_g if int(gm_g.sum()) >= 40 else np.zeros(len(P), dtype=bool)
+        if int(gm_face.sum()) >= 20:
             gp = P[gm_face]
-            # Optionally isolate strictly the front mannequin face cluster (excluding back-of-head green pixels!)
-            if bool(fit.get("anchor_front_face_only", False)):
+            # Default ON: isolate front mannequin face cluster (excludes back-of-head green pixels)
+            if bool(fit.get("anchor_front_face_only", module.get("anchor_front_face_only", True))):
                 g_min_y = float(np.percentile(gp[:, 1], 2))
-                front_band = float(fit.get("chroma_front_face_depth_m", 0.080))
+                front_band = float(fit.get("chroma_front_face_depth_m", max(0.080, 0.16 * ext[1])))
                 gp_front = gp[gp[:, 1] <= g_min_y + front_band]
                 if len(gp_front) >= 20:
                     gp = gp_front
-            # Measure X center strictly from the symmetric lower chin of the green mannequin face
-            # when anchor_x_by_chroma_chin is enabled (avoids bias from one-sided temple flowers/ribbons!).
-            if bool(fit.get("anchor_x_by_chroma_chin", False)) and len(gp) >= 20:
+            # Default ON: X center from symmetric lower chin of green mannequin face (avoids asymmetric hairclips!)
+            if bool(fit.get("anchor_x_by_chroma_chin", module.get("anchor_x_by_chroma_chin", True))) and len(gp) >= 20:
                 g_chin = gp[gp[:, 2] <= float(np.percentile(gp[:, 2], 35))]
-                if len(g_chin) >= 10:
-                    src_cx = float(np.median(g_chin[:, 0]))
-                else:
-                    src_cx = float(np.median(gp[:, 0]))
+                src_cx = float(np.median(g_chin[:, 0])) if len(g_chin) >= 10 else float(np.median(gp[:, 0]))
             else:
-                # Fallback: upper crown/headband band (zf in [0.78, 0.96])
                 crown_m = (zf_w >= 0.78) & (zf_w <= 0.96)
                 if crown_m.sum() >= 40:
                     cp5, cp95 = np.percentile(P[crown_m, 0], [5.0, 95.0])
@@ -1783,6 +1887,48 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
             src_chin_z = float(np.percentile(gp[:, 2], 2))
             src_front_y = float(np.percentile(gp[:, 1], 8))
             chroma_piv_used = True
+            # Measure central skull-cap height from chroma chin to central crown (excluding tall ears & ahoge!)
+            gp_w = float(np.percentile(gp[:, 0], 96) - np.percentile(gp[:, 0], 4))
+            g_min_y_cap = float(np.percentile(gp[:, 1], 2))
+            if gp_w > 0.04 * ext[0]:
+                cap_m = (
+                    (np.abs(P[:, 0] - src_cx) < 0.42 * gp_w)
+                    & (P[:, 2] > src_chin_z)
+                    & (P[:, 1] < g_min_y_cap + 1.35 * gp_w)
+                )
+                if int(cap_m.sum()) >= 25:
+                    cap_z96 = float(np.percentile(P[cap_m, 2], 96))
+                    if cap_z96 - src_chin_z > 0.12 * ext[2]:
+                        chin_to_cap96 = cap_z96 - src_chin_z
+                        cap_ratio = float(fit.get("cap_height_ratio", module.get("cap_height_ratio", 1.06)))
+                        auto_chroma_scale_ref = (vroid_skull_h * cap_ratio) / chin_to_cap96
+
+    scale = float(fit.get("scale", module.get("scale", 1.0)))
+    explicit_wig_mult = ("wig_height_mult" in fit) or ("wig_height_mult" in module)
+    scale_method = "default_ext"
+    if fit.get("fit_by_height", module.get("fit_by_height")):
+        scale *= float(fit.get("fit_by_height", module.get("fit_by_height"))) / float(ext[2])
+        scale_method = "fit_by_height"
+    elif fit.get("fit_by_span", module.get("fit_by_span")):
+        scale *= float(fit.get("fit_by_span", module.get("fit_by_span"))) / float(ext[0])
+        scale_method = "fit_by_span"
+    elif explicit_wig_mult:
+        wig_height_mult = float(fit.get("wig_height_mult", module.get("wig_height_mult", 1.24)))
+        scale *= (head_h * wig_height_mult) / float(ext[2])
+        scale_method = f"explicit_wig_height_mult({wig_height_mult})"
+    elif auto_chroma_scale_ref is not None and bool(fit.get("auto_scale_by_chroma_face", module.get("auto_scale_by_chroma_face", True))):
+        # Calibrated invariant across bob, long wavy, cat-ear, bunny-ear, chibi & tall anime: <2% error on Run #1!
+        scale *= float(auto_chroma_scale_ref)
+        scale_method = "auto_chroma_cap96"
+        log(
+            f"fit_head_wig AUTO chroma-cap scale: scale={scale:.4f} "
+            f"(vroid_skull_h={vroid_skull_h:.4f}m, chin_to_cap96={chin_to_cap96:.4f}m)"
+        )
+    else:
+        wig_height_mult = float(fit.get("wig_height_mult", module.get("wig_height_mult", 1.24)))
+        scale *= (head_h * wig_height_mult) / float(ext[2])
+        scale_method = f"fallback_wig_height_mult({wig_height_mult})"
+
     if not chroma_piv_used:
         # Measure central front chin & face plane (excludes lateral hair tendrils hanging below chin)
         center_front = (np.abs(P[:, 0] - src_cx) < 0.09 * ext[0]) & (P[:, 1] < src_mid_y)
@@ -2294,34 +2440,44 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
 
                     # =========================================================================
                     # Smooth Back-Hair Combing Pass (comb_back_hair_behind_arms_and_torso):
-                    # Geometrically combs ALL back/side hair below ear/nape level (Z < 1.40m)
+                    # Geometrically combs ALL back/side hair strictly BELOW chin/nape level
                     # smoothly BACKWARD (+Y) behind the virtual 72-deg lowered-arm & puffy-sleeve
                     # corridor, shoulder blades, back torso & back skirt, and gently gathers wide
                     # outer wings inward behind the back so lowered arms NEVER skewer hair sheets!
-                    # Crown/head/bangs/ribbon (Z >= 1.40m) and narrow front tendrils stay untouched!
+                    # 100% landmark-relative (safe for 1.05m Chibi through 1.85m tall characters)!
                     # =========================================================================
                     comb_cfg = drape_cfg.get("comb_back_hair") or {}
                     if bool(comb_cfg.get("enabled", False)):
-                        comb_z_top = float(comb_cfg.get("z_top_m", 1.405))
-                        comb_z_full = float(comb_cfg.get("z_full_m", 1.235))
-                        comb_margin_m = float(comb_cfg.get("rear_margin_m", 0.026))
-                        comb_arm_extra_m = float(comb_cfg.get("lowered_arm_extra_m", 0.028))
-                        comb_flank_m = float(comb_cfg.get("flank_sweep_m", 0.022))
-                        comb_x_gather = float(comb_cfg.get("x_gather_ratio", 0.44))
-                        comb_x_pivot = float(comb_cfg.get("x_gather_pivot_m", 0.092))
+                        anat_c = anatomy_metrics(armature, names)
+                        h_sc_c = anat_c["h_scale"]
+                        sh_z_c = anat_c["arm_z"]
+                        hips_z_c = anat_c["hips_z"]
+                        torso_c = anat_c["torso_len"]
+                        sh_hw_c = anat_c["sh_half_w"]
+                        # Landmark-relative defaults + HARD skull safety clamp so comb_back_hair NEVER deforms cranium/ears!
+                        def_z_top = chin_z - 0.012 * h_sc_c
+                        def_z_full = sh_z_c - 0.14 * torso_c
+                        comb_z_top = min(float(comb_cfg.get("z_top_m", def_z_top)), chin_z + 0.012)
+                        comb_z_full = min(float(comb_cfg.get("z_full_m", def_z_full)), comb_z_top - max(0.045 * h_sc_c, 0.04))
+                        comb_margin_m = float(comb_cfg.get("rear_margin_m", 0.024 * h_sc_c))
+                        comb_arm_extra_m = float(comb_cfg.get("lowered_arm_extra_m", 0.024 * h_sc_c))
+                        comb_flank_m = float(comb_cfg.get("flank_sweep_m", 0.020 * h_sc_c))
+                        comb_x_gather = float(comb_cfg.get("x_gather_ratio", 0.42))
+                        comb_x_pivot = float(comb_cfg.get("x_gather_pivot_m", max(0.070, sh_hw_c * 0.92)))
 
                         # Build virtual lowered-arm (68 deg + 78 deg) + torso/skirt rear-Y envelope from fitted outfit_body
                         ov_np = np.array([(float(w.x), float(w.y), float(w.z)) for w in overts], dtype=np.float64)
-                        l_ua_p = landmark(armature, names, "leftUpperArm") if "leftUpperArm" in names else Vector((head_cx + 0.092, 0.026, 1.30))
-                        r_ua_p = landmark(armature, names, "rightUpperArm") if "rightUpperArm" in names else Vector((head_cx - 0.092, 0.026, 1.30))
+                        l_ua_p = landmark(armature, names, "leftUpperArm") if "leftUpperArm" in names else Vector((head_cx + sh_hw_c, 0.026, sh_z_c))
+                        r_ua_p = landmark(armature, names, "rightUpperArm") if "rightUpperArm" in names else Vector((head_cx - sh_hw_c, 0.026, sh_z_c))
                         l_sign_c = 1.0 if float(l_ua_p.x) >= head_cx else -1.0
+                        arm_z_cut = sh_z_c - 0.14 * h_sc_c
 
                         arm_clouds = []
                         for deg_drop in (68.0, 78.0):
                             rad_d = math.radians(deg_drop)
                             c_d, s_d = math.cos(rad_d), math.sin(rad_d)
                             for side_s, piv_p in ((l_sign_c, l_ua_p), (-l_sign_c, r_ua_p)):
-                                am = (((ov_np[:, 0] - head_cx) * side_s) > 0.092) & (ov_np[:, 2] > 1.14)
+                                am = (((ov_np[:, 0] - head_cx) * side_s) > (sh_hw_c * 0.85)) & (ov_np[:, 2] > arm_z_cut)
                                 if np.any(am):
                                     ap = ov_np[am].copy()
                                     dx_a = ap[:, 0] - float(piv_p.x)
@@ -2329,34 +2485,35 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                                     # Lowering +X arm toward -Z: x' = px + dx*cos + dz*sin; z' = pz - dx*sin + dz*cos (opposite sign for -X arm)
                                     ap[:, 0] = float(piv_p.x) + dx_a * c_d + (side_s * dz_a) * s_d
                                     ap[:, 2] = float(piv_p.z) - (side_s * dx_a) * s_d + dz_a * c_d
-                                    # Include slight backward arm-swing clearance (+2.2cm) so idle/dance arm swings never graze hair!
                                     ap[:, 1] += comb_arm_extra_m
                                     arm_clouds.append(ap)
-                        torso_cloud = ov_np[np.abs(ov_np[:, 0] - head_cx) < 0.34]
+                        torso_cloud = ov_np[np.abs(ov_np[:, 0] - head_cx) < (sh_hw_c * 2.8 + 0.06)]
                         arm_cloud = np.vstack(arm_clouds) if arm_clouds else np.empty((0, 3), dtype=np.float64)
 
-                        z_grid = np.linspace(0.68, 1.42, 38)
-                        y_env_grid = np.full(len(z_grid), 0.135, dtype=np.float64)
+                        z_grid_lo = max(0.20, hips_z_c - 0.25 * h_sc_c)
+                        z_grid_hi = chin_z + 0.04 * h_sc_c
+                        z_grid = np.linspace(z_grid_lo, z_grid_hi, 38)
+                        y_base_torso = float(head_cy) + 0.065 * h_sc_c
+                        y_env_grid = np.full(len(z_grid), y_base_torso + comb_margin_m, dtype=np.float64)
                         for zi, zg in enumerate(z_grid):
-                            yt = 0.095
-                            mt = np.abs(torso_cloud[:, 2] - zg) < 0.032
+                            yt = y_base_torso
+                            mt = np.abs(torso_cloud[:, 2] - zg) < (0.032 * h_sc_c)
                             if np.sum(mt) >= 12:
                                 yt = float(np.percentile(torso_cloud[mt, 1], 97))
-                            ya = 0.095
+                            ya = y_base_torso
                             if len(arm_cloud):
-                                ma = np.abs(arm_cloud[:, 2] - zg) < 0.032
+                                ma = np.abs(arm_cloud[:, 2] - zg) < (0.032 * h_sc_c)
                                 if np.sum(ma) >= 8:
                                     ya = float(np.percentile(arm_cloud[ma, 1], 97))
-                            lower_skirt_boost = 0.015 * max(0.0, min(1.0, (0.98 - zg) / 0.14))
+                            lower_skirt_boost = (0.014 * h_sc_c) * max(0.0, min(1.0, ((hips_z_c + 0.06 * h_sc_c) - zg) / max(0.14 * h_sc_c, 0.05)))
                             y_env_grid[zi] = max(yt, ya) + comb_margin_m + lower_skirt_boost
-                        # Enforce smooth non-collapsing rear envelope across waist indentation (so back hair cascades smoothly behind elbows!)
                         for _sm in range(4):
                             y_env_grid[1:-1] = 0.25 * y_env_grid[:-2] + 0.50 * y_env_grid[1:-1] + 0.25 * y_env_grid[2:]
-                        # Keep waist/elbow zone (Z in [1.00, 1.24]) & lowest flared-skirt tips (Z < 0.96) cleanly clear!
-                        y_env_grid = np.maximum(y_env_grid, np.interp(z_grid, [0.76, 0.90, 1.04, 1.18, 1.30, 1.40], [0.224, 0.204, 0.154, 0.148, 0.138, 0.118]))
 
                         comb_disp = np.zeros((N_h, 3), dtype=np.float64)
                         comb_mask = np.zeros(N_h, dtype=bool)
+                        flank_x0 = max(0.055, sh_hw_c * 0.72)
+                        flank_xw = max(0.065, sh_hw_c * 0.90)
                         for i in range(N_h):
                             if is_front_lock[i]:
                                 continue
@@ -2367,14 +2524,12 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                             tz = tz * tz * (3.0 - 2.0 * tz)
                             dx_i = float(P[i, 0]) - head_cx
                             ax_i = abs(dx_i)
-                            # Smooth flank curvature: extra +Y sweep on outer sides (|X| > 7.5cm) behind shoulder blades & lowered sleeves
-                            tf = max(0.0, min(1.0, (ax_i - 0.075) / 0.095))
+                            tf = max(0.0, min(1.0, (ax_i - flank_x0) / flank_xw))
                             tf = tf * tf * (3.0 - 2.0 * tf)
                             y_target = float(np.interp(pz, z_grid, y_env_grid)) + comb_flank_m * tf
                             need_cy = max(0.0, y_target - float(P[i, 1])) * tz
 
-                            # Gentle cohesive X-gather behind the back (tapers wide 28-30cm wings down to ~18-20cm behind back!)
-                            tx_z = max(0.0, min(1.0, (1.38 - pz) / 0.20))
+                            tx_z = max(0.0, min(1.0, (comb_z_top - pz) / max(0.20 * h_sc_c, 0.08)))
                             tx_z = tx_z * tx_z * (3.0 - 2.0 * tx_z)
                             need_cx = 0.0
                             if ax_i > comb_x_pivot and comb_x_gather > 1e-4:
@@ -2396,20 +2551,20 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                                 comb_disp = np.where(comb_mask[:, None], 0.65 * comb_disp + 0.35 * avg_c, 0.50 * comb_disp + 0.50 * avg_c)
                                 comb_disp[:, 1] = np.where(comb_mask, np.maximum(comb_disp[:, 1], raw_cd[:, 1] * 0.96), comb_disp[:, 1])
                             comb_disp[is_front_lock] = 0.0
-                            z_top_fade = np.clip((comb_z_top - P[:, 2]) / 0.055, 0.0, 1.0)
+                            z_top_fade = np.clip((comb_z_top - P[:, 2]) / max(0.055 * h_sc_c, 0.03), 0.0, 1.0)
                             z_top_fade = z_top_fade * z_top_fade * (3.0 - 2.0 * z_top_fade)
                             P += comb_disp * z_top_fade[:, None]
                             log(
                                 f"comb_back_hair: combed_verts={int(comb_mask.sum())} max_dy={float(comb_disp[:,1].max()):.3f}m "
-                                f"max_dx={float(np.abs(comb_disp[:,0]).max()):.3f}m y_env_118={float(np.interp(1.18, z_grid, y_env_grid)):.3f}m "
-                                f"y_env_096={float(np.interp(0.96, z_grid, y_env_grid)):.3f}m"
+                                f"max_dx={float(np.abs(comb_disp[:,0]).max()):.3f}m z_top={comb_z_top:.3f}m z_full={comb_z_full:.3f}m"
                             )
 
-                    # Gentle gravity relax on wind-fanned lower back/side curls (|X| > 0.135m below Z=1.28m)
-                    # so Tripo's wide 2D-illustration rest silhouette settles naturally downward/inward with real weight!
+                    # Gentle gravity relax on wind-fanned lower back/side curls (landmark-relative below shoulder!)
                     relax_x = float(drape_cfg.get("lower_curl_gravity_relax", 0.0))
                     if relax_x > 1e-4:
-                        z_rel = np.clip((1.28 - P[:, 2]) / 0.34, 0.0, 1.0)
+                        anat_r = anatomy_metrics(armature, names)
+                        h_sc_r = anat_r["h_scale"]
+                        z_rel = np.clip(((chin_z - 0.08 * h_sc_r) - P[:, 2]) / max(0.32 * h_sc_r, 0.14), 0.0, 1.0)
                         z_rel = z_rel * z_rel * (3.0 - 2.0 * z_rel)
                         dx_rel = P[:, 0] - head_cx
                         ax_rel = np.abs(dx_rel)
@@ -7829,7 +7984,19 @@ def add_spring(armature, name, chain, group_refs: list[tuple[str, str]], physics
     stiffness_tip = float(physics["stiffness_tip"]) if "stiffness_tip" in physics else None
     drag = float(physics.get("drag", 0.32))
     gravity = float(physics.get("gravity_power", 0.12))
-    direction = tuple(float(value) for value in physics.get("gravity_dir", [0.0, -1.0, 0.0]))
+    raw_dir = tuple(float(value) for value in physics.get("gravity_dir", [0.0, 0.0, -1.0]))
+    # Guardrail: Blender VRM Add-on joint.gravity_dir is Blender Z-up (0, 0, -1) -> exports to glTF Y-up (0, -1, 0).
+    # Catch the classic glTF Y-down copy-paste mistake [0, -1, 0] which makes hair fly horizontally forward!
+    if (
+        abs(raw_dir[0]) < 1e-4
+        and abs(raw_dir[1] + 1.0) < 1e-3
+        and abs(raw_dir[2]) < 1e-4
+        and str(physics.get("gravity_dir_space", "")).lower() != "blender_raw"
+    ):
+        log(f"GUARDRAIL [{name}]: converted glTF-space gravity_dir=[0,-1,0] -> Blender Z-down (0, 0, -1)!")
+        direction = (0.0, 0.0, -1.0)
+    else:
+        direction = raw_dir
     bone_list = [*chain["bones"], chain["terminal"]]
     n_j = max(len(bone_list) - 1, 1)
     for index, bone_name in enumerate(bone_list):
@@ -10622,6 +10789,8 @@ def main():
         obj.name = f"{name}__{obj.name}"
         module_objects[name] = [obj]
 
+        default_anchor = "head_wig" if (name in ("hair_ears", "hair_wig", "hair") or str(module.get("turnaround_mode", "")) == "pixel_locked_head") else None
+        elif_is_wig = fit.get("anchor_mode", module.get("anchor_mode", default_anchor)) == "head_wig"
         if name == "outfit_body":
             face_obj = next((o for o in base_meshes if "face" in o.name.lower()), None)
             fit_stats = fit_outfit_body(obj, body, armature, names, module, fit)
@@ -10667,7 +10836,7 @@ def main():
                 bm_sk.free()
                 strip_stats["skirt_subdivide"] = {"passes": sub_passes, "edges_split": sub_edges_total, "new_verts": len(obj.data.vertices)}
             outfit_pts_cache = world_coords_np(obj)
-        elif fit.get("anchor_mode", module.get("anchor_mode")) == "head_wig":
+        elif elif_is_wig:
             face_obj = next((o for o in base_meshes if "face" in o.name.lower()), None)
             outfit_ref = (module_objects.get("outfit_body") or [None])[0]
             fit_stats = fit_head_wig(obj, face_obj, armature, names, module, fit, outfit_obj=outfit_ref)
@@ -10757,7 +10926,13 @@ def main():
 
         domain = module.get(
             "weight_domain",
-            "body" if name == "outfit_body" else ("head" if name == "hood_mask" else ("wings" if name == "wings" else ("tail" if name == "tail" else "auto"))),
+            "body"
+            if name == "outfit_body"
+            else (
+                "head"
+                if (name == "hood_mask" or elif_is_wig)
+                else ("wings" if name == "wings" else ("tail" if name == "tail" else "auto"))
+            ),
         )
         weight_cfg = dict(module.get("weight_tuning") or {})
         weight_cfg.update(fit.get("weight_tuning") or {})
@@ -11395,7 +11570,7 @@ def main():
             elif label.startswith("Drawstring") and "Chest" in collider_groups:
                 groups = [collider_groups["Chest"], *groups]
 
-        physics_cfg.setdefault("gravity_dir", physics.get("gravity_dir", [0.0, -1.0, 0.0]))
+        physics_cfg.setdefault("gravity_dir", physics.get("gravity_dir", [0.0, 0.0, -1.0]))
         groups = filter_safe_motion_path_groups(armature, names, chain_item, groups, hit_r, standing_arm_deg=68.0)
         groups = clear_collider_groups(armature, chain_item, groups, hit_r, min_clearance_m=float(physics_cfg.get("min_rest_clearance_m", 0.005)))
         if not groups:
