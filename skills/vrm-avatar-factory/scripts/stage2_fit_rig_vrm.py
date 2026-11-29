@@ -313,14 +313,16 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     hand_scale = float(cfg.get("hand_scale", 1.04)) if body_enabled else 1.0
     body_xy_scale = float(cfg.get("body_xy_scale", 1.00)) if body_enabled else 1.0
 
-    # Chibi Face Sculpt params (2D-matched petite face: narrow delicate cheeks, big round close-set eyes, soft oval chin!)
-    eye_enlarge = float(fs_raw.get("eye_enlarge", 1.24)) if face_sculpt_enabled else 1.0
-    eye_drop_m = float(fs_raw.get("eye_drop_m", -0.006)) if face_sculpt_enabled else 0.0
+    # Chibi Face Sculpt params (visual-first baby-round anime face: wide round warm eyes, petite soft oval chin!)
+    eye_enlarge = float(fs_raw.get("eye_enlarge", 1.14)) if face_sculpt_enabled else 1.0
+    eye_scale_x_ovr = fs_raw.get("eye_scale_x")
+    eye_scale_z_ovr = fs_raw.get("eye_scale_z")
+    eye_drop_m = float(fs_raw.get("eye_drop_m", -0.008)) if face_sculpt_enabled else 0.0
     lower_face_scale = float(fs_raw.get("lower_face_scale", 0.72)) if face_sculpt_enabled else 1.0
     cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.00)) if face_sculpt_enabled else 1.0
-    face_width_scale = float(fs_raw.get("face_width_scale", 0.78)) if face_sculpt_enabled else 1.0
-    jaw_taper = float(fs_raw.get("jaw_taper", 0.80)) if face_sculpt_enabled else 1.0
-    chin_round_lift = float(fs_raw.get("chin_round_lift", 0.003)) if face_sculpt_enabled else 0.0
+    face_width_scale = float(fs_raw.get("face_width_scale", 0.82)) if face_sculpt_enabled else 1.0
+    jaw_taper = float(fs_raw.get("jaw_taper", 0.91)) if face_sculpt_enabled else 1.0
+    chin_round_lift = float(fs_raw.get("chin_round_lift", 0.005)) if face_sculpt_enabled else 0.0
     resting_expr_spec = fs_raw.get("resting_expression", "cute_smile") if face_sculpt_enabled else None
 
     if (
@@ -341,18 +343,20 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     if face_sculpt_enabled and face_obj_b is not None and resting_expr_spec and resting_expr_spec != "none":
         RESTING_PRESETS = {
             "cute_smile": {
+                "Fcl_EYE_Close": 0.14,
                 "Fcl_MTH_Up": 0.65,
                 "Fcl_MTH_Small": 0.42,
                 "Fcl_MTH_Fun": 0.55,
-                "Fcl_EYE_Spread": 0.30,
                 "Fcl_BRW_Fun": 0.25,
             },
             "open_happy": {
-                "Fcl_MTH_Up": 0.72,
-                "Fcl_MTH_Small": 0.48,
-                "Fcl_MTH_Joy": 0.48,
-                "Fcl_EYE_Spread": 0.30,
-                "Fcl_BRW_Fun": 0.25,
+                "Fcl_EYE_Close": 0.14,
+                "Fcl_MTH_Up": 0.68,
+                "Fcl_MTH_Small": 0.42,
+                "Fcl_MTH_A": 0.36,
+                "Fcl_MTH_Fun": 0.50,
+                "Fcl_HA_Hide": 0.90,
+                "Fcl_BRW_Fun": 0.30,
             },
         }
         r_map = RESTING_PRESETS.get(str(resting_expr_spec).lower(), {}) if isinstance(resting_expr_spec, str) else (
@@ -464,27 +468,33 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     eye_to_crown_s = max(crown_z_s - eye_cz_s, 0.04)
     cheek_hw_s = cheek_hw_raw * head_scale * head_width_scale
 
-    # Target-ratio-driven automatic solving (aligns mathematically to measured 2D reference image ratios!)
+    # Target-ratio-driven automatic solving with visual-safe artist clamps (NEVER alien V-chin, NEVER wide pancake, NEVER vertical pill eyes!)
+    eye_scale_x = float(eye_scale_x_ovr) if eye_scale_x_ovr is not None else 1.0
+    eye_scale_z = float(eye_scale_z_ovr) if eye_scale_z_ovr is not None else 1.0
     if face_sculpt_enabled:
         head_h_s = max(crown_z_s - chin_z_s, 0.12)
         cur_eye_h_ratio = eye_h_s / head_h_s
         if ("target_eye_h_over_head" in fs_raw) and ("eye_enlarge" not in fs_raw):
             tgt_eh = float(fs_raw["target_eye_h_over_head"])
-            eye_enlarge = float(np.clip(tgt_eh / max(cur_eye_h_ratio, 0.08), 0.96, 1.30))
+            eye_enlarge = float(np.clip(tgt_eh / max(cur_eye_h_ratio, 0.08), 0.98, 1.16))
         cur_chin_gap_ratio = eye_to_chin_s / max(eye_h_s * eye_enlarge, 0.03)
         if ("target_chin_gap_over_eye_h" in fs_raw) and ("lower_face_scale" not in fs_raw):
             tgt_cg = float(fs_raw["target_chin_gap_over_eye_h"])
-            lower_face_scale = float(np.clip(tgt_cg / max(cur_chin_gap_ratio, 0.30), 0.66, 1.00))
-        # Solve face width scale directly from 2D face_w / head_h vs VRoid cheek_w / head_h (prevents wide pancake face!)
+            lower_face_scale = float(np.clip(tgt_cg / max(cur_chin_gap_ratio, 0.30), 0.70, 0.98))
+        # Visual-safe face width solve: [0.80, 0.94] prevents both bloated pancake (>0.94) AND alien pointy chin (<0.80)!
         cur_face_w_ratio = (2.0 * cheek_hw_s) / head_h_s
         if ("target_face_w_over_head_h" in fs_raw) and ("face_width_scale" not in fs_raw):
             tgt_fw = float(fs_raw["target_face_w_over_head_h"])
-            # Account for lower_face shortening so post-warp face aspect stays petite & balanced
             post_h_factor = 1.0 - (1.0 - lower_face_scale) * (eye_to_chin_s / head_h_s)
-            face_width_scale = float(np.clip((tgt_fw * post_h_factor * 1.16) / max(cur_face_w_ratio, 0.25), 0.72, 1.00))
+            face_width_scale = float(np.clip((tgt_fw * post_h_factor * 1.24) / max(cur_face_w_ratio, 0.25), 0.80, 0.94))
+        # Guarantee WIDE cute anime eye aspect (scale_x compensates face_width_scale so eyes are always warm & round, never vertical pills!)
+        if eye_scale_z_ovr is None:
+            eye_scale_z = float(np.clip(eye_enlarge, 1.00, 1.16))
+        if eye_scale_x_ovr is None:
+            eye_scale_x = float(np.clip(eye_scale_z / max(face_width_scale, 0.78), 1.08, 1.36))
         log(
-            f"chibi_face_sculpt solved: face_width_scale={face_width_scale:.3f} eye_enlarge={eye_enlarge:.3f} "
-            f"lower_face_scale={lower_face_scale:.3f} jaw_taper={jaw_taper:.3f} "
+            f"chibi_face_sculpt solved: face_width_scale={face_width_scale:.3f} jaw_taper={jaw_taper:.3f} "
+            f"eye_scale=({eye_scale_x:.3f}x, {eye_scale_z:.3f}z) lower_face_scale={lower_face_scale:.3f} "
             f"(cur_fw_ratio={cur_face_w_ratio:.3f}, cur_eye_h={cur_eye_h_ratio:.3f}, resting={resting_baked})"
         )
 
@@ -566,11 +576,10 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
                 jaw_w = (u_jaw ** 1.20) * w_face * front_w
                 x_out = cx + (x_out - cx) * (1.0 + (jaw_taper - 1.0) * jaw_w)
 
-            # 5b. Isotropic round eye enlargement around the NEW closer eye centers (compensates face_width_scale so iris stays 100% round!)
-            if abs(eye_enlarge - 1.0) > 1e-4 or abs(eye_drop_m) > 1e-5:
+            # 5b. Wide cute anime eye enlargement around the NEW closer eye centers (warm wide-round eyes, never vertical pills!)
+            if abs(eye_scale_x - 1.0) > 1e-4 or abs(eye_scale_z - 1.0) > 1e-4 or abs(eye_drop_m) > 1e-5:
                 eye_cx_post = eye_cx_abs_s * face_width_scale
-                eye_x_boost = max(eye_enlarge / max(face_width_scale ** 0.55, 0.78), eye_enlarge)
-                r_ex = eye_h_s * 0.88
+                r_ex = eye_h_s * 0.92
                 r_ez = eye_h_s * 0.84
                 r_ey = max(0.075 * head_scale, 0.05)
                 for sx_e in (-1.0, 1.0):
@@ -579,9 +588,9 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
                     dz_e = z_new - eye_cz_s
                     dy_e = y_out - eye_cy_s
                     r2 = (dx_e / r_ex) ** 2 + (dz_e / r_ez) ** 2 + (dy_e / r_ey) ** 2
-                    g_e = np.exp(-0.65 * r2) * w_face * front_w
-                    x_out = x_out + dx_e * (eye_x_boost - 1.0) * g_e
-                    z_new = z_new + dz_e * (eye_enlarge - 1.0) * 0.94 * g_e + (eye_drop_m * head_scale) * g_e
+                    g_e = np.exp(-0.62 * r2) * w_face * front_w
+                    x_out = x_out + dx_e * (eye_scale_x - 1.0) * g_e
+                    z_new = z_new + dz_e * (eye_scale_z - 1.0) * g_e + (eye_drop_m * head_scale) * g_e
 
             # 5c. Compact lower face vertically (moderate floor >= 0.66 so chin stays cute oval, NEVER flat pancake!)
             if abs(lower_face_scale - 1.0) > 1e-4:
@@ -2010,8 +2019,8 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                     cap_z96 = float(np.percentile(P[cap_m, 2], 96))
                     if cap_z96 - src_chin_z > 0.12 * ext[2]:
                         chin_to_cap96 = cap_z96 - src_chin_z
-                        # Slightly fuller hair/ear dome ratio (1.12) when lower face is compacted into Chibi proportions!
-                        def_cap_ratio = 1.12 if bool(fit.get("_chibi_face_active", False)) else 1.06
+                        # Slightly fuller hair/ear dome ratio (1.14) when lower face is compacted into Chibi proportions!
+                        def_cap_ratio = 1.14 if bool(fit.get("_chibi_face_active", False)) else 1.06
                         cap_ratio = float(fit.get("cap_height_ratio", module.get("cap_height_ratio", def_cap_ratio)))
                         auto_chroma_scale_ref = (vroid_skull_h * cap_ratio) / chin_to_cap96
 
@@ -10527,6 +10536,8 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                     ext.shade_color_factor = (0.96, 0.80, 0.78)
                     ext.shading_shift_factor = -0.18
                     ext.gi_equalization_factor = 0.85
+                    ext.outline_width_factor = 0.0008
+                    ext.outline_color_factor = (0.72, 0.52, 0.48)
 
     return {"applied": bool(replaced) or bool(hetero_report), "replaced": replaced, "heterochromia": hetero_report}
 

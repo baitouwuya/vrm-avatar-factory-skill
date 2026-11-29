@@ -15,7 +15,14 @@ VRoid Studio's native body sliders bottom out around **~4.4–4.5 head ratio** (
    - Feed `face_analysis.recommended_face_sculpt` (`target_eye_h_over_head`, `target_chin_gap_over_eye_h`, `face_width_scale`, `jaw_taper`, `chin_round_lift`, `resting_expression`) into Stage 2. `apply_chibi_reproportion()` automatically solves the exact `eye_enlarge` & `lower_face_scale` delta against the current VRoid `Face` mesh and warps ALL base meshes, ALL 58 Shape Keys, and `Armature` bones identically (plus bakes `resting_expression` cleanly with Shape Key delta compensation!).
    - `custom_face_textures.heterochromia` (or `jewel_eyes`) uses `"style": "jewel"` by default — deriving a luminous 4-stop anime jewel gradient + crisp dual catchlights directly from ANY sampled 2D reference hex so eyes never look muddy/dark!
    - **Auto Chroma-Cap Hair Alignment (`auto_scale_by_chroma_face: true`, default ON)**: `fit_head_wig()` measures `chin -> central skull-cap crown` (`cap_z96`) directly on the green/cyan mannequin face cavity and scales to `1.12 × vroid_skull_h` (chibi) / `1.06 × vroid_skull_h` (standard) — `< 2%` error on Run #1 across all hairstyles (NEVER manually guess `wig_height_mult`!).
-4. **Stage 3 Mandatory Visual Gate (`qa_face_match.png`)**: `stage3_qa.py` automatically renders the 3-panel `[Original 2D Art Face | 3D VRM Front Face | Red=2D / Cyan=3D Alignment Overlay]` locked onto the face skin blob — verify eyeball-to-eyeball, mouth, and jawline overlap directly against the original 2D art!
+4. **Stage 3 Mandatory Visual-First Artist Face Gate (`qa_face_match.png` + `macro_Face_Mask_Ears.png`)**:
+   > **CRITICAL — VISUAL CORRECTNESS > MATH CORRECTNESS**: Never declare a face "done" just because numeric IoU or Red/Cyan overlay numbers pass! Open `qa_face_match.png` and `macro_Face_Mask_Ears.png` side-by-side with the original 2D illustration and visually audit **all 6 artistic criteria**:
+   > 1. **Eye Shape & Gaze**: Wide, soft, warm round anime eyes (`eye_scale_x >= eye_scale_z`, upper eyelash resting softly on the top 15% of the iris via `Fcl_EYE_Close: 0.14` — **NEVER** `Fcl_EYE_Spread` shocked sclera, **NEVER** skinny vertical pill eyes!).
+   > 2. **Face Width & Jawline Curve**: Petite soft baby-round oval (`face_width_scale` in `[0.80, 0.90]`, `jaw_taper` in `[0.88, 0.94]`, `lower_face_scale` in `[0.70, 0.80]`) — **NEVER** wide squashed pancake (`>0.94`) and **NEVER** sharp alien V-chin (`<0.78`)!
+   > 3. **Iris Luminance & Catchlights**: Vivid crystal-jewel gradient + crisp dual white highlights (`style: "jewel"`), matching the original 2D hues (never muddy dark brown/maroon).
+   > 4. **Mouth & Expression**: Clean, cheerful cute mouth close under the eyes (`open_happy` uses `Fcl_MTH_A + Fcl_MTH_Fun + Fcl_HA_Hide` — zero dead flat `—` line, zero jagged one-sided tooth!).
+   > 5. **Soft Face Outline & Blush**: Warm rosy-brown thin chin outline (`outline_width_factor = 0.0008`) + warm peachy shadow (no harsh black jaw border).
+   > 6. **Bangs-to-Eyelash Seating**: Bangs touch cleanly right above the eyelashes with zero bald forehead skin triangle poking through.
 
 ```json
 "chibi_reproportion": {

@@ -449,11 +449,11 @@ def measure_face_from_image(tpose_path: Path, landmarks_px: dict[str, Any]) -> d
     face_w_over_head_h = float(face_w_px) / float(true_head_h)
     face_sculpt_rec = {
         "enabled": bool(eye_h_over_head >= 0.175 or chin_gap_over_eye_h <= 1.35 or face_w_over_head_h <= 0.56),
-        "target_eye_h_over_head": round(float(np.clip(eye_h_over_head, 0.14, 0.26)), 3),
+        "target_eye_h_over_head": round(float(np.clip(eye_h_over_head, 0.14, 0.24)), 3),
         "target_chin_gap_over_eye_h": round(float(np.clip(chin_gap_over_eye_h, 0.78, 1.55)), 3),
         "target_face_w_over_head_h": round(float(np.clip(face_w_over_head_h, 0.42, 0.62)), 3),
-        "jaw_taper": round(float(np.clip(0.76 + 0.10 * jaw_roundness, 0.76, 0.88)), 3),
-        "chin_round_lift": 0.003,
+        "jaw_taper": round(float(np.clip(0.88 + 0.06 * jaw_roundness, 0.88, 0.94)), 3),
+        "chin_round_lift": 0.005,
         "resting_expression": rec_resting,
     }
     return {
