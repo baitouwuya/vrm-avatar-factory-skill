@@ -8,12 +8,14 @@ Load this guide whenever the input art is a **Q-version / Chibi character** (`< 
 
 VRoid Studio's native body sliders bottom out around **~4.4–4.5 head ratio** (`chibi_super_4head`, `126 cm`), and its default female face has a long pointy teenage chin with eyes near the vertical midpoint. Scaling a teen head up without sculpting the face produces a giant tall mask instead of a cute chibi!
 
-### Two-Stage Solution (Preserves 100% Native Face BlendShapes & `lookAt`!)
-1. **Stage 0B (VRoid Studio)**: Apply **BOTH** `presets.chibi_super_4head` (body) **AND** `face_presets.chibi_qversion_face` (low-set large round eyes `EyeSet/002 = -0.95`, short chin `Skin/000 = -0.85`, mochi cheeks `Skin/011 = +0.50, 014 = +0.58`, blunted chin tip `Skin/013 = -0.55`, tiny nose & smile) from `config/vroid_proportion_presets.json`.
-2. **Stage 2 (`chibi_reproportion` + `chibi_face_sculpt` in `character_spec.json`)**: Runs `apply_chibi_reproportion()` right after loading the VRoid base VRM — **before** landmarks, weight transfer, and module fitting!
-   - Applies **one continuous coordinate map `W(x, y, z)`** identically to ALL base meshes (`Face`, `Body`, including **every Shape Key block — Basis + all 58 morph targets**) AND all armature edit-bones, then re-grounds soles to `Z = 0.000`.
-   - `chibi_face_sculpt` (auto-enabled with `chibi_reproportion`, or standalone via `"chibi_face_sculpt": {"enabled": true}`) compacts the lower face (`lower_face_scale = 0.78`), subtly lifts the forehead (`cranium_dome_scale = 1.06`), rounds the lower cheeks (`cheek_roundness = 0.12`), blunts the V-chin (`chin_blunt = 0.24`), and narrows the face mask (`face_width_scale = 0.94`) for authentic **大脑袋高额头 + 低眼位 + 圆润包子小脸**.
-   - **Auto Chroma-Cap Hair Alignment (`auto_scale_by_chroma_face: true`, default ON)**: `fit_head_wig()` measures `chin -> central skull-cap crown` (`cap_z96`) directly on the green/cyan mannequin face cavity and scales to `1.06 × vroid_skull_h` (`< 2%` error on Run #1 across bob, waist-length wavy, cat-ear, and bunny-ear wigs — NEVER manually guess `wig_height_mult`!). `comb_back_hair` is 100% landmark-relative and hard-clamped below `chin_z + 0.012m` so it NEVER deforms the cranium.
+### Image-Driven 3-Pillar Face Alignment Loop (Zero Hand-Guessing!)
+1. **Stage 0A (`stage0_tpose_ref.py` → `face_analysis`)**: Directly measures the character's 2D reference image (`eye_h_over_head`, `chin_gap_over_eye_h`, `jaw_roundness`, `mouth_open_frac` → `"open_happy"` vs `"cute_smile"`, and sampled `anatomical_left_hex` / `anatomical_right_hex` + `is_heterochromia`) and outputs `face_analysis.recommended_face_sculpt`!
+2. **Stage 0B (VRoid Studio)**: Apply **BOTH** `presets.chibi_super_4head` (body) **AND** `face_presets.chibi_qversion_face` from `config/vroid_proportion_presets.json`.
+3. **Stage 2 (`chibi_face_sculpt` + `jewel` iris in `character_spec.json`)**:
+   - Feed `face_analysis.recommended_face_sculpt` (`target_eye_h_over_head`, `target_chin_gap_over_eye_h`, `face_width_scale`, `jaw_taper`, `chin_round_lift`, `resting_expression`) into Stage 2. `apply_chibi_reproportion()` automatically solves the exact `eye_enlarge` & `lower_face_scale` delta against the current VRoid `Face` mesh and warps ALL base meshes, ALL 58 Shape Keys, and `Armature` bones identically (plus bakes `resting_expression` cleanly with Shape Key delta compensation!).
+   - `custom_face_textures.heterochromia` (or `jewel_eyes`) uses `"style": "jewel"` by default — deriving a luminous 4-stop anime jewel gradient + crisp dual catchlights directly from ANY sampled 2D reference hex so eyes never look muddy/dark!
+   - **Auto Chroma-Cap Hair Alignment (`auto_scale_by_chroma_face: true`, default ON)**: `fit_head_wig()` measures `chin -> central skull-cap crown` (`cap_z96`) directly on the green/cyan mannequin face cavity and scales to `1.12 × vroid_skull_h` (chibi) / `1.06 × vroid_skull_h` (standard) — `< 2%` error on Run #1 across all hairstyles (NEVER manually guess `wig_height_mult`!).
+4. **Stage 3 Mandatory Visual Gate (`qa_face_match.png`)**: `stage3_qa.py` automatically renders the 3-panel `[Original 2D Art Face | 3D VRM Front Face | Red=2D / Cyan=3D Alignment Overlay]` locked onto the face skin blob — verify eyeball-to-eyeball, mouth, and jawline overlap directly against the original 2D art!
 
 ```json
 "chibi_reproportion": {
@@ -27,11 +29,12 @@ VRoid Studio's native body sliders bottom out around **~4.4–4.5 head ratio** (
 },
 "chibi_face_sculpt": {
   "enabled": true,
-  "lower_face_scale": 0.78,
-  "cranium_dome_scale": 1.06,
-  "cheek_roundness": 0.12,
-  "chin_blunt": 0.24,
-  "face_width_scale": 0.94
+  "target_eye_h_over_head": 0.209,
+  "target_chin_gap_over_eye_h": 0.72,
+  "face_width_scale": 0.90,
+  "jaw_taper": 0.88,
+  "chin_round_lift": 0.010,
+  "resting_expression": "open_happy"
 }
 ```
 

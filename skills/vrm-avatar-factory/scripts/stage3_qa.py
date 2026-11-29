@@ -2170,6 +2170,29 @@ def main():
     visible_hand_integrity = evaluate_visible_hand_integrity(armature, objects, pb, glb_mat_map)
     cmp_png = build_input_vs_output_sheet(args.spec, args.outdir / "textured_Front.png", args.outdir / "qa_input_vs_output.png", env_python)
 
+    face_match_png = None
+    try:
+        if args.spec and args.spec.is_file() and (args.outdir / "textured_Front.png").is_file():
+            spec_fm = json.loads(args.spec.read_text(encoding="utf-8"))
+            dv = spec_fm.get("design_views") or {}
+            ref_src = dv.get("front") or spec_fm.get("design_sheet")
+            if ref_src and Path(ref_src).is_file():
+                py_bin = env_python if (env_python and env_python.is_file()) else Path(sys.executable)
+                t0_dir = str(Path(__file__).resolve().parent)
+                out_fm = args.outdir / "qa_face_match.png"
+                code_fm = (
+                    "import sys; from pathlib import Path; "
+                    f"sys.path.insert(0, {t0_dir!r}); "
+                    "import stage0_tpose_ref as s0; "
+                    f"s0.render_face_match_board(Path({str(ref_src)!r}), Path({str(args.outdir / 'textured_Front.png')!r}), Path({str(out_fm)!r}))"
+                )
+                r_fm = subprocess.run([str(py_bin), "-c", code_fm], capture_output=True, text=True)
+                if r_fm.returncode == 0 and out_fm.is_file():
+                    face_match_png = str(out_fm)
+                    log("qa_face_match rendered:", face_match_png)
+    except Exception as exc:
+        log("qa_face_match skipped due to error:", exc)
+
     high_contrast_qa = None
     try:
         tools_dir = str(Path(__file__).resolve().parent)
@@ -2280,6 +2303,7 @@ def main():
         "fresh_import": True,
         "physics_metrics": physics_metrics,
         "input_vs_output": cmp_png,
+        "face_match_board": face_match_png,
         "spec": str(args.spec) if args.spec else None,
         "natural_poses_sheet": str(natural_poses_sheet),
         "passed": overall_passed,

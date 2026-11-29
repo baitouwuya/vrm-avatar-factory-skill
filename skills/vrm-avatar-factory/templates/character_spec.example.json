@@ -23,18 +23,20 @@
   },
   "chibi_face_sculpt": {
     "enabled": false,
-    "lower_face_scale": 0.78,
-    "cranium_dome_scale": 1.06,
-    "cheek_roundness": 0.12,
-    "chin_blunt": 0.24,
-    "face_width_scale": 0.94
+    "target_eye_h_over_head": 0.21,
+    "target_chin_gap_over_eye_h": 0.72,
+    "face_width_scale": 0.90,
+    "jaw_taper": 0.88,
+    "chin_round_lift": 0.010,
+    "resting_expression": "cute_smile"
   },
   "custom_face_textures": {
     "heterochromia": {
       "enabled": false,
+      "style": "jewel",
       "left_hex": "#F5B82E",
       "right_hex": "#E8458B",
-      "saturation": 1.15,
+      "saturation": 1.18,
       "brightness": 1.05
     }
   },

@@ -313,12 +313,15 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     hand_scale = float(cfg.get("hand_scale", 1.04)) if body_enabled else 1.0
     body_xy_scale = float(cfg.get("body_xy_scale", 1.00)) if body_enabled else 1.0
 
-    # Chibi Face Sculpt params (大脑袋高额头 + 低眼位 + 短下巴圆润包子小脸)
-    lower_face_scale = float(fs_raw.get("lower_face_scale", 0.78)) if face_sculpt_enabled else 1.0
-    cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.06)) if face_sculpt_enabled else 1.0
-    cheek_roundness = float(fs_raw.get("cheek_roundness", 0.12)) if face_sculpt_enabled else 0.0
-    chin_blunt = float(fs_raw.get("chin_blunt", 0.24)) if face_sculpt_enabled else 0.0
-    face_width_scale = float(fs_raw.get("face_width_scale", 0.94)) if face_sculpt_enabled else 1.0
+    # Chibi Face Sculpt params (2D-matched petite mochi chibi face: giant round eyes, compact cute chin, soft jaw taper!)
+    eye_enlarge = float(fs_raw.get("eye_enlarge", 1.24)) if face_sculpt_enabled else 1.0
+    eye_drop_m = float(fs_raw.get("eye_drop_m", -0.008)) if face_sculpt_enabled else 0.0
+    lower_face_scale = float(fs_raw.get("lower_face_scale", 0.66)) if face_sculpt_enabled else 1.0
+    cranium_dome_scale = float(fs_raw.get("cranium_dome_scale", 1.04)) if face_sculpt_enabled else 1.0
+    face_width_scale = float(fs_raw.get("face_width_scale", 0.87)) if face_sculpt_enabled else 1.0
+    jaw_taper = float(fs_raw.get("jaw_taper", 0.88)) if face_sculpt_enabled else 1.0
+    chin_round_lift = float(fs_raw.get("chin_round_lift", 0.011)) if face_sculpt_enabled else 0.0
+    resting_expr_spec = fs_raw.get("resting_expression", "cute_smile") if face_sculpt_enabled else None
 
     if (
         abs(head_scale - 1.0) < 1e-4
@@ -331,6 +334,56 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
         and not face_sculpt_enabled
     ):
         return {"applied": False, "reason": "identity_params"}
+
+    # Step 0: Optional cute resting expression baked cleanly into Face Basis (delta-compensated on Shape Keys!)
+    resting_baked = {}
+    face_obj_b = next((o for o in base_meshes if "face" in o.name.lower()), None)
+    if face_sculpt_enabled and face_obj_b is not None and resting_expr_spec and resting_expr_spec != "none":
+        RESTING_PRESETS = {
+            "cute_smile": {
+                "Fcl_MTH_Up": 0.65,
+                "Fcl_MTH_Small": 0.42,
+                "Fcl_MTH_Fun": 0.55,
+                "Fcl_EYE_Spread": 0.30,
+                "Fcl_BRW_Fun": 0.25,
+            },
+            "open_happy": {
+                "Fcl_MTH_Up": 0.72,
+                "Fcl_MTH_Small": 0.48,
+                "Fcl_MTH_Joy": 0.48,
+                "Fcl_EYE_Spread": 0.30,
+                "Fcl_BRW_Fun": 0.25,
+            },
+        }
+        r_map = RESTING_PRESETS.get(str(resting_expr_spec).lower(), {}) if isinstance(resting_expr_spec, str) else (
+            dict(resting_expr_spec) if isinstance(resting_expr_spec, dict) else {}
+        )
+        sk_f = face_obj_b.data.shape_keys
+        if r_map and sk_f and sk_f.key_blocks:
+            nv_f = len(face_obj_b.data.vertices)
+            b_co = np.empty(nv_f * 3, dtype=np.float64)
+            sk_f.key_blocks[0].data.foreach_get("co", b_co)
+            b_pts = b_co.reshape(-1, 3)
+            d_tot = np.zeros_like(b_pts)
+            for kname, wval in r_map.items():
+                kb = sk_f.key_blocks.get(kname)
+                if kb is not None and abs(float(wval)) > 1e-4:
+                    arr = np.empty(nv_f * 3, dtype=np.float64)
+                    kb.data.foreach_get("co", arr)
+                    d_tot += (arr.reshape(-1, 3) - b_pts) * float(wval)
+                    resting_baked[kname] = float(wval)
+            if resting_baked:
+                new_b = b_pts + d_tot
+                sk_f.key_blocks[0].data.foreach_set("co", new_b.astype(np.float32).ravel())
+                face_obj_b.data.vertices.foreach_set("co", new_b.astype(np.float32).ravel())
+                for kb in sk_f.key_blocks[1:]:
+                    if kb.name in resting_baked:
+                        continue
+                    arr = np.empty(nv_f * 3, dtype=np.float64)
+                    kb.data.foreach_get("co", arr)
+                    p_k = new_b + (arr.reshape(-1, 3) - b_pts)
+                    kb.data.foreach_set("co", p_k.astype(np.float32).ravel())
+                face_obj_b.data.update()
 
     base_lo_b, base_hi_b = bounds(base_meshes)
     sole_z = float(base_lo_b.z)
@@ -355,17 +408,38 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     arm_z = 0.5 * (float(l_ha.z) + float(r_ha.z))
     arm_y = 0.5 * (float(l_sh.y) + float(r_sh.y))
 
-    # Measure exact Face & Eye landmarks for Chibi Face Sculpting
-    face_obj_b = next((o for o in base_meshes if "face" in o.name.lower()), None)
+    # Measure exact Face & EyeIris landmarks for 2D-Matched Chibi Face Sculpting
     F_b = world_coords_np(face_obj_b) if face_obj_b is not None else np.zeros((0, 3), dtype=np.float64)
     chin_z_raw = float(F_b[:, 2].min()) if len(F_b) >= 20 else (head_z - 0.04)
-    if "leftEye" in names and "rightEye" in names:
-        eye_z_raw = 0.5 * (float(landmark(armature, names, "leftEye").z) + float(landmark(armature, names, "rightEye").z))
-    else:
-        eye_z_raw = chin_z_raw + 0.45 * max(crown_z - chin_z_raw, 0.16)
+    eye_bot_raw = eye_top_raw = eye_cz_raw = eye_cx_abs_raw = eye_cy_raw = None
+    if face_obj_b is not None and len(F_b) >= 20:
+        iris_v = []
+        for mi, mat in enumerate(face_obj_b.data.materials):
+            if mat and "iris" in mat.name.lower():
+                for p in face_obj_b.data.polygons:
+                    if p.material_index == mi:
+                        iris_v.extend(p.vertices)
+        if len(iris_v) >= 12:
+            ip = F_b[sorted(set(iris_v))]
+            eye_bot_raw = float(ip[:, 2].min())
+            eye_top_raw = float(ip[:, 2].max())
+            eye_cz_raw = 0.5 * (eye_bot_raw + eye_top_raw)
+            eye_cx_abs_raw = float(np.median(np.abs(ip[:, 0] - cx)))
+            eye_cy_raw = float(np.median(ip[:, 1]))
+    if eye_cz_raw is None:
+        if "leftEye" in names and "rightEye" in names:
+            eye_cz_raw = 0.5 * (float(landmark(armature, names, "leftEye").z) + float(landmark(armature, names, "rightEye").z))
+            eye_cx_abs_raw = 0.5 * abs(float(landmark(armature, names, "leftEye").x) - float(landmark(armature, names, "rightEye").x))
+            eye_cy_raw = float(landmark(armature, names, "leftEye").y)
+        else:
+            eye_cz_raw = chin_z_raw + 0.44 * max(crown_z - chin_z_raw, 0.16)
+            eye_cx_abs_raw = 0.045
+            eye_cy_raw = head_y - 0.08
+        eye_bot_raw = eye_cz_raw - 0.030
+        eye_top_raw = eye_cz_raw + 0.030
     cheek_hw_raw = (
-        float(np.percentile(np.abs(F_b[F_b[:, 2] < eye_z_raw, 0] - cx), 94))
-        if len(F_b) >= 40 and np.any(F_b[:, 2] < eye_z_raw)
+        float(np.percentile(np.abs(F_b[F_b[:, 2] < eye_cz_raw, 0] - cx), 95))
+        if len(F_b) >= 40 and np.any(F_b[:, 2] < eye_cz_raw)
         else 0.085
     )
 
@@ -379,11 +453,32 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
     z_neck_new = z_hips_new + (neck_z - hips_z) * torso_z_scale
     arm_z_new = z_hips_new + (arm_z - hips_z) * torso_z_scale if arm_z >= hips_z else sole_z + (arm_z - sole_z) * leg_z_scale
     chin_z_s = z_neck_new + (chin_z_raw - neck_z) * head_scale
-    eye_z_s = z_neck_new + (eye_z_raw - neck_z) * head_scale
+    eye_bot_s = z_neck_new + (eye_bot_raw - neck_z) * head_scale
+    eye_top_s = z_neck_new + (eye_top_raw - neck_z) * head_scale
+    eye_cz_s = z_neck_new + (eye_cz_raw - neck_z) * head_scale
+    eye_h_s = max(eye_top_s - eye_bot_s, 0.04)
+    eye_cx_abs_s = eye_cx_abs_raw * head_scale * head_width_scale
+    eye_cy_s = head_y + (eye_cy_raw - head_y) * head_scale
     crown_z_s = z_neck_new + (crown_z - neck_z) * head_scale
-    eye_to_chin_s = max(eye_z_s - chin_z_s, 0.04)
-    eye_to_crown_s = max(crown_z_s - eye_z_s, 0.04)
+    eye_to_chin_s = max(eye_bot_s - chin_z_s, 0.04)
+    eye_to_crown_s = max(crown_z_s - eye_cz_s, 0.04)
     cheek_hw_s = cheek_hw_raw * head_scale * head_width_scale
+
+    # Target-ratio-driven automatic solving (aligns mathematically to measured 2D reference image ratios!)
+    if face_sculpt_enabled:
+        head_h_s = max(crown_z_s - chin_z_s, 0.12)
+        cur_eye_h_ratio = eye_h_s / head_h_s
+        if ("target_eye_h_over_head" in fs_raw) and ("eye_enlarge" not in fs_raw):
+            tgt_eh = float(fs_raw["target_eye_h_over_head"])
+            eye_enlarge = float(np.clip(tgt_eh / max(cur_eye_h_ratio, 0.08), 0.96, 1.32))
+        cur_chin_gap_ratio = eye_to_chin_s / max(eye_h_s * eye_enlarge, 0.03)
+        if ("target_chin_gap_over_eye_h" in fs_raw) and ("lower_face_scale" not in fs_raw):
+            tgt_cg = float(fs_raw["target_chin_gap_over_eye_h"])
+            lower_face_scale = float(np.clip(tgt_cg / max(cur_chin_gap_ratio, 0.30), 0.58, 1.00))
+        log(
+            f"chibi_face_sculpt solved: eye_enlarge={eye_enlarge:.3f} lower_face_scale={lower_face_scale:.3f} "
+            f"(cur_eye_h_ratio={cur_eye_h_ratio:.3f}, cur_chin_gap_ratio={cur_chin_gap_ratio:.3f}, resting={resting_baked})"
+        )
 
     before_head_h = max(crown_z - (neck_z + 0.15 * n2h), 0.10)
     before_ratio = before_h / before_head_h
@@ -441,59 +536,63 @@ def apply_chibi_reproportion(armature, base_meshes: list, names: dict, spec: dic
         x_out = x_body * (1.0 - wh) + x_head * wh
         y_out = y_body * (1.0 - wh) + y_head * wh
 
-        # 5. Chibi Face Sculpting (大脑袋高额头 + 低眼位 + 短下巴圆润包子小脸) — 100% C1 smooth & BlendShape-safe!
+        # 5. 2D-Matched Chibi Face Sculpting (圆润小巧包子脸 + 放大圆眼 + 紧凑下庭 + 高额头) — 100% C1 smooth & BlendShape-safe!
         if face_sculpt_enabled:
             # Face-full mask = 1.0 across 100% of chin/jaw/face (fades smoothly ONLY below chin on the neck!)
-            face_z0 = min(z_neck_new - 0.025, chin_z_s - 0.045)
+            face_z0 = min(z_neck_new - 0.025, chin_z_s - 0.040)
             face_z1 = chin_z_s - 0.004
             tf_mask = np.clip((z_new - face_z0) / max(face_z1 - face_z0, 0.020), 0.0, 1.0)
             w_face = tf_mask * tf_mask * (3.0 - 2.0 * tf_mask)
 
-            dx_f = x_out - cx
-            ax_f = np.abs(dx_f)
-            sgn_f = np.where(dx_f >= 0.0, 1.0, -1.0)
-            # 5a. Petite face width narrowing on lower/mid front face (relative to fuller cranium!)
+            front_w = np.clip(((head_y + 0.03 * head_scale) - y_out) / max(0.09 * head_scale, 0.04), 0.0, 1.0)
+            front_w = front_w * front_w * (3.0 - 2.0 * front_w)
+
+            # 5a. Smooth Gaussian radial enlargement around Left & Right eye centers (big sparkling round chibi eyes!)
+            if abs(eye_enlarge - 1.0) > 1e-4 or abs(eye_drop_m) > 1e-5:
+                r_ex = eye_h_s * 0.92
+                r_ez = eye_h_s * 0.82
+                r_ey = max(0.075 * head_scale, 0.05)
+                for sx_e in (-1.0, 1.0):
+                    ex_c = cx + sx_e * eye_cx_abs_s
+                    dx_e = x_out - ex_c
+                    dz_e = z_new - eye_cz_s
+                    dy_e = y_out - eye_cy_s
+                    r2 = (dx_e / r_ex) ** 2 + (dz_e / r_ez) ** 2 + (dy_e / r_ey) ** 2
+                    g_e = np.exp(-0.65 * r2) * w_face * front_w
+                    x_out = x_out + dx_e * (eye_enlarge - 1.0) * 1.02 * g_e
+                    z_new = z_new + dz_e * (eye_enlarge - 1.0) * 0.96 * g_e + (eye_drop_m * head_scale) * g_e
+
+            # 5b. Petite face width & smooth rounded inward jawline taper (kills wide flat trapezoid/potato face!)
             if abs(face_width_scale - 1.0) > 1e-4:
-                front_w = np.clip(((head_y + 0.02 * head_scale) - y_out) / max(0.08 * head_scale, 0.04), 0.0, 1.0)
-                front_w = front_w * front_w * (3.0 - 2.0 * front_w)
-                low_w = np.clip(((eye_z_s + 0.30 * eye_to_crown_s) - z_new) / max(0.28 * eye_to_crown_s, 0.04), 0.0, 1.0)
+                low_w = np.clip(((eye_top_s + 0.05 * head_scale) - z_new) / max(0.08 * head_scale, 0.04), 0.0, 1.0)
                 low_w = low_w * low_w * (3.0 - 2.0 * low_w) * w_face * front_w
-                x_out = cx + dx_f * (1.0 + (face_width_scale - 1.0) * low_w)
-                dx_f = x_out - cx
-                ax_f = np.abs(dx_f)
+                x_out = cx + (x_out - cx) * (1.0 + (face_width_scale - 1.0) * low_w)
+            if abs(jaw_taper - 1.0) > 1e-4:
+                u_jaw = np.clip((eye_bot_s - z_new) / max(eye_to_chin_s, 0.04), 0.0, 1.0)
+                jaw_w = (u_jaw ** 1.35) * w_face * front_w
+                x_out = cx + (x_out - cx) * (1.0 + (jaw_taper - 1.0) * jaw_w)
 
-            # 5b. Lower-face vertical compacting (100% uniform across chin tip & jaw — ZERO V-beak!)
+            # 5c. Compact lower face vertically (lifts mouth & chin UP snug under eyes — ZERO long chin desert!)
             if abs(lower_face_scale - 1.0) > 1e-4:
-                below_eye = np.clip(eye_z_s - z_new, 0.0, eye_to_chin_s * 1.10)
-                dz_comp = (1.0 - lower_face_scale) * below_eye * w_face
-                z_new = z_new + dz_comp
+                below_e = np.clip(eye_bot_s - z_new, 0.0, eye_to_chin_s * 1.15)
+                z_new = z_new + (1.0 - lower_face_scale) * below_e * w_face
 
-            # 5c. Subtle vertical forehead lift above eyes (no wide skull ballooning that pokes through bangs!)
+            # 5d. Subtle vertical forehead lift above eyes (higher anime forehead, no skull ballooning through bangs!)
             if abs(cranium_dome_scale - 1.0) > 1e-4:
-                dome_z0 = eye_z_s + 0.16 * eye_to_crown_s
+                dome_z0 = eye_top_s + 0.08 * eye_to_crown_s
                 above_dome = np.maximum(0.0, z_new - dome_z0)
                 td = np.clip(above_dome / max(0.45 * eye_to_crown_s, 0.04), 0.0, 1.0)
                 wd = td * td * (3.0 - 2.0 * td)
                 z_new = z_new + (cranium_dome_scale - 1.0) * above_dome * (0.65 + 0.35 * wd)
 
-            # 5d. Mochi lower-cheek rounding + smooth central V-chin blunting (圆润包子脸!)
-            if cheek_roundness > 1e-4 or chin_blunt > 1e-4:
-                chin_z_post = chin_z_s + (1.0 - lower_face_scale) * eye_to_chin_s
-                e2c_post = max(eye_z_s - chin_z_post, 0.035)
-                u_z = np.clip((z_new - chin_z_post) / max(e2c_post * 0.92, 0.03), 0.0, 1.0)
-                in_lower = (z_new >= chin_z_post - 0.015) & (z_new <= eye_z_s)
-                front_c = np.clip(((head_y + 0.04 * head_scale) - y_out) / max(0.08 * head_scale, 0.03), 0.0, 1.0)
-                front_c = front_c * front_c * (3.0 - 2.0 * front_c) * w_face
-                if cheek_roundness > 1e-4:
-                    bell_z = np.exp(-(((u_z - 0.32) / 0.28) ** 2)) * np.where(in_lower, 1.0, 0.0)
-                    u_x = np.clip(ax_f / max(cheek_hw_s * 1.05, 0.04), 0.0, 1.0)
-                    cheek_arch = np.sin(math.pi * u_x) * (u_x ** 0.45)
-                    x_out = x_out + sgn_f * (cheek_roundness * cheek_hw_s) * bell_z * cheek_arch * front_c
-                if chin_blunt > 1e-4:
-                    t_tip_z = np.clip(1.0 - u_z / 0.32, 0.0, 1.0)
-                    t_tip_x = np.clip(1.0 - ax_f / max(0.45 * cheek_hw_s, 0.030), 0.0, 1.0)
-                    blunt_w = (t_tip_z * t_tip_z * (3.0 - 2.0 * t_tip_z)) * (t_tip_x * t_tip_x * (3.0 - 2.0 * t_tip_x)) * np.where(in_lower, 1.0, 0.0) * front_c
-                    z_new = z_new + (chin_blunt * 0.16 * e2c_post) * blunt_w
+            # 5e. Soft baby-round chin-tip arc rounding (blunts sharp V-point cleanly into cute mochi curve!)
+            if chin_round_lift > 1e-5:
+                chin_post = chin_z_s + (1.0 - lower_face_scale) * eye_to_chin_s
+                u_tz = np.clip(1.0 - (z_new - chin_post) / max(0.32 * eye_to_chin_s * lower_face_scale, 0.02), 0.0, 1.0)
+                u_tx = np.clip(1.0 - np.abs(x_out - cx) / max(0.45 * cheek_hw_s * face_width_scale, 0.03), 0.0, 1.0)
+                in_chin = (z_new >= chin_post - 0.015) & (z_new <= eye_bot_s)
+                blunt_w = (u_tz * u_tz * (3.0 - 2.0 * u_tz)) * (u_tx * u_tx * (3.0 - 2.0 * u_tx)) * np.where(in_chin, 1.0, 0.0) * w_face * front_w
+                z_new = z_new + (chin_round_lift * head_scale) * blunt_w
 
         return np.column_stack((x_out, y_out, z_new))
 
@@ -1900,7 +1999,9 @@ def fit_head_wig(obj, face_obj, armature, names, module: dict, fit: dict, outfit
                     cap_z96 = float(np.percentile(P[cap_m, 2], 96))
                     if cap_z96 - src_chin_z > 0.12 * ext[2]:
                         chin_to_cap96 = cap_z96 - src_chin_z
-                        cap_ratio = float(fit.get("cap_height_ratio", module.get("cap_height_ratio", 1.06)))
+                        # Slightly fuller hair/ear dome ratio (1.12) when lower face is compacted into Chibi proportions!
+                        def_cap_ratio = 1.12 if bool(fit.get("_chibi_face_active", False)) else 1.06
+                        cap_ratio = float(fit.get("cap_height_ratio", module.get("cap_height_ratio", def_cap_ratio)))
                         auto_chroma_scale_ref = (vroid_skull_h * cap_ratio) / chin_to_cap96
 
     scale = float(fit.get("scale", module.get("scale", 1.0)))
@@ -10120,6 +10221,78 @@ def _parse_rgb_01(val) -> tuple[float, float, float] | None:
     return None
 
 
+def _derive_jewel_palette(target_rgb: tuple[float, float, float], sat_boost: float = 1.15, val_boost: float = 1.05):
+    """Derive a luminous 4-stop anime jewel iris palette (top shade, vivid mid, glowing lower crescent, dark-tinted pupil)
+    from ANY sampled 2D reference eye RGB so even shaded 2D samples render crystal-bright and never muddy!"""
+    tr, tg, tb = [float(c) for c in target_rgb]
+    cmax = max(tr, tg, tb, 1e-4)
+    cmin = min(tr, tg, tb)
+    # Normalize hue/chroma to vivid jewel midtone (v ~ 0.94, rich saturation!)
+    scale_v = min(0.95 / cmax, 2.4)
+    mr, mg, mb = min(1.0, tr * scale_v * val_boost), min(1.0, tg * scale_v * val_boost), min(1.0, tb * scale_v * val_boost)
+    ml = 0.2126 * mr + 0.7152 * mg + 0.0722 * mb
+    if abs(sat_boost - 1.0) > 1e-3:
+        mr = max(0.0, min(1.0, ml + (mr - ml) * sat_boost))
+        mg = max(0.0, min(1.0, ml + (mg - ml) * sat_boost))
+        mb = max(0.0, min(1.0, ml + (mb - ml) * sat_boost))
+    mid_rgb = (mr, mg, mb)
+    top_rgb = (mr * 0.50, mg * 0.40, mb * 0.50)
+    glow_rgb = (min(1.0, mr * 0.55 + 0.45), min(1.0, mg * 0.55 + 0.45), min(1.0, mb * 0.50 + 0.42))
+    pupil_rgb = (mr * 0.26, mg * 0.18, mb * 0.24)
+    return top_rgb, mid_rgb, glow_rgb, pupil_rgb
+
+
+def _paint_jewel_iris_half_np(rgba: np.ndarray, target_rgb: tuple[float, float, float], sat_boost: float = 1.15, val_boost: float = 1.05) -> np.ndarray:
+    """Paint a bright, luminous cel-shaded anime jewel iris with crisp dual white catchlights
+    strictly inside the existing VRoid iris alpha silhouette (100% UV-locked, never muddy/dark!)."""
+    out = rgba.copy()
+    h, w, _ = out.shape
+    a = out[:, :, 3]
+    mask = a > 0.05
+    if int(mask.sum()) < 20:
+        return out
+    ys, xs = np.nonzero(mask)
+    y0, y1 = int(ys.min()), int(ys.max())
+    x0, x1 = int(xs.min()), int(xs.max())
+    cy = 0.5 * (y0 + y1)
+    cx_i = 0.5 * (x0 + x1)
+    ry = max(0.5 * (y1 - y0), 4.0)
+    rx = max(0.5 * (x1 - x0), 4.0)
+    top_rgb, mid_rgb, glow_rgb, pupil_rgb = _derive_jewel_palette(target_rgb, sat_boost=sat_boost, val_boost=val_boost)
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx - cx_i) / rx
+    ny = (yy - cy) / ry  # +1 = top of iris, -1 = bottom of iris
+    rad = np.sqrt(nx * nx + ny * ny)
+
+    t_top = np.clip((ny + 0.10) / 0.85, 0.0, 1.0)
+    t_bot = np.clip((-ny - 0.05) / 0.78, 0.0, 1.0)
+    base_c = np.zeros((h, w, 3), dtype=np.float32)
+    crescent = np.clip(t_bot * (1.0 - np.clip((rad - 0.88) / 0.14, 0.0, 1.0)), 0.0, 1.0) ** 0.85
+    for c in range(3):
+        col = mid_rgb[c] * (1.0 - 0.65 * t_top) + top_rgb[c] * (0.65 * t_top)
+        col = col * (1.0 - 0.78 * crescent) + glow_rgb[c] * (0.78 * crescent)
+        base_c[:, :, c] = col
+
+    ring = np.clip((rad - 0.82) / 0.18, 0.0, 1.0)
+    p_rad = np.sqrt((nx / 0.34) ** 2 + ((ny - 0.04) / 0.40) ** 2)
+    pupil_w = np.clip((1.05 - p_rad) / 0.22, 0.0, 1.0)
+    for c in range(3):
+        base_c[:, :, c] = base_c[:, :, c] * (1.0 - 0.52 * ring) + pupil_rgb[c] * (0.52 * ring)
+        base_c[:, :, c] = base_c[:, :, c] * (1.0 - 0.88 * pupil_w) + pupil_rgb[c] * (0.88 * pupil_w)
+
+    # Crisp anime catchlights (large upper-left oval + cute lower-right sparkle + subtle bottom rim dot)
+    hl1 = np.clip((1.0 - np.sqrt(((nx + 0.34) / 0.26) ** 2 + ((ny - 0.36) / 0.22) ** 2)) / 0.28, 0.0, 1.0)
+    hl2 = np.clip((1.0 - np.sqrt(((nx - 0.32) / 0.13) ** 2 + ((ny + 0.34) / 0.13) ** 2)) / 0.30, 0.0, 1.0)
+    hl3 = np.clip((1.0 - np.sqrt(((nx + 0.05) / 0.11) ** 2 + ((ny + 0.50) / 0.08) ** 2)) / 0.35, 0.0, 1.0) * 0.65
+    hl = np.clip(hl1 + hl2 + hl3, 0.0, 1.0)
+    for c in range(3):
+        base_c[:, :, c] = base_c[:, :, c] * (1.0 - hl) + 1.0 * hl
+
+    out[:, :, :3] = np.where(mask[:, :, None], np.clip(base_c, 0.0, 1.0), out[:, :, :3])
+    return out
+
+
 def _recolor_iris_half_np(rgba: np.ndarray, target_rgb: tuple[float, float, float], sat_boost: float = 1.12, val_boost: float = 1.04) -> np.ndarray:
     """Luminance-preserving hue/chroma transfer for one half of VRoid EyeIris texture.
     Preserves dark pupils, soft gradients, and crisp white specular highlights cleanly!"""
@@ -10210,13 +10383,30 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                 replaced.append({"material": mat.name, "token": token, "file": str(img_path)})
                 log(f"custom face texture [{token}] -> {mat.name} ({img_path.name})")
 
-    # 2. Native Heterochromia (anatomical Left Eye vs Right Eye tint on VRoid EyeIris U<0.5 / U>=0.5 halves)
+    # 2. Native Heterochromia & Anime Jewel Eyes (anatomical Left Eye vs Right Eye on VRoid EyeIris U<0.5 / U>=0.5)
     hcfg = cfg.get("heterochromia")
+    jcfg = cfg.get("jewel_eyes")
+    eye_paint_cfg = None
     if isinstance(hcfg, dict) and bool(hcfg.get("enabled", False)):
-        left_rgb = _parse_rgb_01(hcfg.get("left_hex") or hcfg.get("left_rgb"))
-        right_rgb = _parse_rgb_01(hcfg.get("right_hex") or hcfg.get("right_rgb"))
-        sat_boost = float(hcfg.get("saturation", 1.15))
-        val_boost = float(hcfg.get("brightness", 1.05))
+        eye_paint_cfg = hcfg
+    elif isinstance(jcfg, dict) and bool(jcfg.get("enabled", False)):
+        eye_paint_cfg = {
+            "enabled": True,
+            "left_hex": jcfg.get("hex") or jcfg.get("left_hex"),
+            "right_hex": jcfg.get("hex") or jcfg.get("right_hex"),
+            "left_rgb": jcfg.get("rgb") or jcfg.get("left_rgb"),
+            "right_rgb": jcfg.get("rgb") or jcfg.get("right_rgb"),
+            "style": jcfg.get("style", "jewel"),
+            "saturation": jcfg.get("saturation", 1.15),
+            "brightness": jcfg.get("brightness", 1.05),
+        }
+    if eye_paint_cfg is not None:
+        left_rgb = _parse_rgb_01(eye_paint_cfg.get("left_hex") or eye_paint_cfg.get("left_rgb"))
+        right_rgb = _parse_rgb_01(eye_paint_cfg.get("right_hex") or eye_paint_cfg.get("right_rgb"))
+        sat_boost = float(eye_paint_cfg.get("saturation", 1.15))
+        val_boost = float(eye_paint_cfg.get("brightness", 1.05))
+        iris_style = str(eye_paint_cfg.get("style", "jewel")).lower()
+        paint_fn = _paint_jewel_iris_half_np if iris_style == "jewel" else _recolor_iris_half_np
         # Determine anatomical left sign (+1 or -1 in world X) from armature bones
         left_sign = 1.0
         cx_face = 0.0
@@ -10241,7 +10431,6 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                     src_img = m1.pbr_metallic_roughness.base_color_texture.index.source
                 if src_img is None:
                     continue
-                # Inspect EyeIris polygons to verify which UV half (u<0.5 vs u>=0.5) belongs to anatomical Left Eye
                 u_low_xs, u_hi_xs = [], []
                 if uv_layer is not None:
                     uv_data = uv_layer.data
@@ -10256,7 +10445,6 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                             u_low_xs.append(mean_x)
                         else:
                             u_hi_xs.append(mean_x)
-                # Default VRoid convention if UV split is verified by vertex X coordinates
                 u_low_is_left = True
                 if u_low_xs and u_hi_xs:
                     u_low_side = (float(np.mean(u_low_xs)) - cx_face) * left_sign
@@ -10271,11 +10459,11 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                 left_slice = (slice(None), slice(0, mid_x)) if u_low_is_left else (slice(None), slice(mid_x, w_img))
                 right_slice = (slice(None), slice(mid_x, w_img)) if u_low_is_left else (slice(None), slice(0, mid_x))
                 if left_rgb is not None:
-                    arr[left_slice] = _recolor_iris_half_np(arr[left_slice], left_rgb, sat_boost=sat_boost, val_boost=val_boost)
+                    arr[left_slice] = paint_fn(arr[left_slice], left_rgb, sat_boost=sat_boost, val_boost=val_boost)
                 if right_rgb is not None:
-                    arr[right_slice] = _recolor_iris_half_np(arr[right_slice], right_rgb, sat_boost=sat_boost, val_boost=val_boost)
+                    arr[right_slice] = paint_fn(arr[right_slice], right_rgb, sat_boost=sat_boost, val_boost=val_boost)
 
-                het_img = bpy.data.images.new(f"Heterochromia_{mat.name}", width=w_img, height=h_img, alpha=True)
+                het_img = bpy.data.images.new(f"JewelIris_{mat.name}", width=w_img, height=h_img, alpha=True)
                 try:
                     het_img.colorspace_settings.name = "sRGB"
                 except Exception:
@@ -10288,19 +10476,46 @@ def apply_custom_face_textures(base_meshes: list, spec: dict, armature=None, nam
                     ext = m1.extensions.vrmc_materials_mtoon
                     ext.shade_multiply_texture.index.source = het_img
                     m1.alpha_mode = "BLEND"
-                    ext.shade_color_factor = (0.88, 0.88, 0.94)
-                    ext.shading_shift_factor = 0.25
-                    ext.gi_equalization_factor = 0.75
+                    if iris_style == "jewel":
+                        ext.shade_color_factor = (0.96, 0.94, 0.98)
+                        ext.shading_shift_factor = -0.50
+                        ext.gi_equalization_factor = 0.90
+                    else:
+                        ext.shade_color_factor = (0.88, 0.88, 0.94)
+                        ext.shading_shift_factor = 0.25
+                        ext.gi_equalization_factor = 0.75
                     mat["stage2_preserve_mtoon1"] = True
                 hetero_report = {
                     "applied": True,
+                    "style": iris_style,
                     "material": mat.name,
                     "u_low_is_anatomical_left": bool(u_low_is_left),
                     "left_rgb": [round(c, 3) for c in left_rgb] if left_rgb else None,
                     "right_rgb": [round(c, 3) for c in right_rgb] if right_rgb else None,
                 }
-                log(f"heterochromia iris applied -> {mat.name} (u_low_is_left={u_low_is_left})")
+                log(f"iris [{iris_style}] applied -> {mat.name} (u_low_is_left={u_low_is_left})")
                 break
+
+    # 3. Soft warm anime eyeline & peachy face shadow when chibi_face_sculpt or soft_anime_face is active
+    if bool(cfg.get("soft_anime_face", False)) or bool((spec.get("chibi_face_sculpt") or {}).get("enabled", False)):
+        for obj in base_meshes:
+            if obj.type != "MESH" or "face" not in obj.name.lower():
+                continue
+            for mat in obj.data.materials:
+                if mat is None:
+                    continue
+                low = mat.name.lower()
+                m1 = mat.vrm_addon_extension.mtoon1
+                if not (m1 and m1.enabled):
+                    continue
+                if "eyeline" in low or "eyelash" in low:
+                    m1.pbr_metallic_roughness.base_color_factor = (0.28, 0.16, 0.24, 1.0)
+                    m1.extensions.vrmc_materials_mtoon.shade_color_factor = (0.22, 0.12, 0.20)
+                elif "face_00_skin" in low or "faceskin" in low:
+                    ext = m1.extensions.vrmc_materials_mtoon
+                    ext.shade_color_factor = (0.96, 0.80, 0.78)
+                    ext.shading_shift_factor = -0.18
+                    ext.gi_equalization_factor = 0.85
 
     return {"applied": bool(replaced) or bool(hetero_report), "replaced": replaced, "heterochromia": hetero_report}
 
@@ -10839,6 +11054,8 @@ def main():
         elif elif_is_wig:
             face_obj = next((o for o in base_meshes if "face" in o.name.lower()), None)
             outfit_ref = (module_objects.get("outfit_body") or [None])[0]
+            if chibi_report.get("applied", False):
+                fit.setdefault("_chibi_face_active", True)
             fit_stats = fit_head_wig(obj, face_obj, armature, names, module, fit, outfit_obj=outfit_ref)
             strip_stats = strip_mannequin_face(obj, face_obj, armature, names, module)
             strip_stats["cull_back_solidity"] = ensure_cull_back_solidity(obj, face_obj, armature, names, module)

@@ -237,18 +237,20 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
         ],
     }
 
+    lm_dict = {
+        "top_all": top_all,
+        "crown_y": crown_y,
+        "neck_y": neck_y,
+        "shoulder_y": shoulder_y,
+        "crotch_y": crotch_y,
+        "sole_y": sole_y,
+        "body_h": body_h,
+        "arm_span_px": round(arm_span_px, 1),
+    }
+    face_match = measure_face_from_image(tpose_path, lm_dict)
     return {
         "image_size": [w, h],
-        "landmarks_px": {
-            "top_all": top_all,
-            "crown_y": crown_y,
-            "neck_y": neck_y,
-            "shoulder_y": shoulder_y,
-            "crotch_y": crotch_y,
-            "sole_y": sole_y,
-            "body_h": body_h,
-            "arm_span_px": round(arm_span_px, 1),
-        },
+        "landmarks_px": lm_dict,
         "ratios": {
             "raw_head_ratio": round(raw_heads, 2),
             "effective_head_ratio": round(effective_heads, 2),
@@ -261,7 +263,325 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
         "recommended_height_cm": height_cm,
         "recommended_vroid_params": vroid_params,
         "recommended_chibi_reproportion": recommended_chibi_reproportion,
+        "face_analysis": face_match,
     }
+
+
+def _rgb_to_hex(rgb: np.ndarray | tuple[float, float, float]) -> str:
+    r, g, b = [int(np.clip(round(float(c)), 0, 255)) for c in rgb]
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def measure_face_from_image(tpose_path: Path, landmarks_px: dict[str, Any]) -> dict[str, Any]:
+    """Measure exact 2D anime/chibi face ratios & eye colors directly from the source front image
+    so Stage 0B VRoid sliders & Stage 2 face_sculpt align mathematically to the ORIGINAL 2D ART
+    instead of guessing hardcoded numbers!"""
+    im = Image.open(tpose_path).convert("RGB")
+    arr = np.asarray(im, dtype=np.float32)
+    h, w, _ = arr.shape
+    crown_y = int(landmarks_px.get("crown_y", int(h * 0.08)))
+    neck_y = int(landmarks_px.get("neck_y", int(h * 0.34)))
+    head_h = max(neck_y - crown_y, 24)
+    y0 = max(0, crown_y)
+    y1 = min(h, neck_y + int(0.18 * head_h))
+    # Horizontal search window centered on foreground head
+    fg = _foreground_mask(im)
+    head_fg = fg[y0:y1, :]
+    xs_fg = np.flatnonzero(head_fg.any(axis=0))
+    if xs_fg.size < 20:
+        return {"detected": False}
+    hcx = int(round(0.5 * (int(xs_fg[0]) + int(xs_fg[-1]))))
+    hw_fg = max(int(xs_fg[-1]) - int(xs_fg[0]), 24)
+    x0 = max(0, hcx - int(0.45 * hw_fg))
+    x1 = min(w, hcx + int(0.45 * hw_fg))
+    roi = arr[y0:y1, x0:x1]  # (rh, rw, 3)
+    rh, rw, _ = roi.shape
+
+    # 1. Segment warm pale anime skin inside head ROI & isolate strictly the single central FACE connected component
+    #    (completely ignores T-pose arms/hands/chest/neck skin outside the face!)
+    r, g, b = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    sat = (cmax - cmin) / np.maximum(cmax, 1.0)
+    skin_m = (
+        (r > 185)
+        & (g > 155)
+        & (b > 135)
+        & (r >= g - 4)
+        & (r >= b + 4)
+        & (sat < 0.36)
+        & fg[y0:y1, x0:x1]
+    )
+    if int(skin_m.sum()) < 80:
+        return {"detected": False, "reason": "insufficient_skin_pixels"}
+
+    # Sample dominant hair RGB from upper 25% of head ROI (non-skin foreground) so bangs are NEVER mistaken for eyes!
+    top_band = fg[y0 : min(y1, y0 + max(int(0.28 * head_h), 12)), x0:x1] & (~skin_m[: max(int(0.28 * head_h), 12), :])
+    hair_rgb = np.median(roi[: top_band.shape[0], :][top_band], axis=0) if int(top_band.sum()) >= 30 else np.array([120.0, 120.0, 160.0], dtype=np.float32)
+
+    # Downsample mask to ~128px max side for instant connected-component flood-fill of the central face skin blob
+    scale_cc = max(1, int(math.ceil(max(rh, rw) / 128.0)))
+    sm_ds = skin_m[::scale_cc, ::scale_cc]
+    dh, dw = sm_ds.shape
+    visited = np.zeros((dh, dw), dtype=bool)
+    best_comp = None
+    best_score = -1.0
+    cx_ds = dw * 0.5
+    cy_ds = dh * 0.62
+    for yy in range(dh):
+        for xx in range(dw):
+            if not sm_ds[yy, xx] or visited[yy, xx]:
+                continue
+            stack = [(yy, xx)]
+            visited[yy, xx] = True
+            pts_c = []
+            while stack:
+                cy0, cx0 = stack.pop()
+                pts_c.append((cy0, cx0))
+                for dy_c, dx_c in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    ny, nx = cy0 + dy_c, cx0 + dx_c
+                    if 0 <= ny < dh and 0 <= nx < dw and sm_ds[ny, nx] and not visited[ny, nx]:
+                        visited[ny, nx] = True
+                        stack.append((ny, nx))
+            if len(pts_c) < 12:
+                continue
+            arr_c = np.array(pts_c, dtype=np.float32)
+            dist_center = math.hypot(float(arr_c[:, 1].mean()) - cx_ds, (float(arr_c[:, 0].mean()) - cy_ds) * 0.8)
+            score = len(pts_c) / (1.0 + (dist_center / max(dw * 0.25, 4.0)) ** 2)
+            if score > best_score:
+                best_score = score
+                best_comp = arr_c
+    if best_comp is None:
+        return {"detected": False, "reason": "no_face_component"}
+
+    # Full-res bbox of the isolated face skin blob
+    face_y_min = max(0, int(best_comp[:, 0].min() * scale_cc))
+    face_chin_y = min(rh - 1, int((best_comp[:, 0].max() + 1) * scale_cc))
+    face_x_min = max(0, int(best_comp[:, 1].min() * scale_cc))
+    face_x_max = min(rw - 1, int((best_comp[:, 1].max() + 1) * scale_cc))
+    face_cx_roi = int(round(0.5 * (face_x_min + face_x_max)))
+    face_w_px = max(face_x_max - face_x_min, 16)
+    face_h_skin = max(face_chin_y - face_y_min, 16)
+    chin_y_abs = y0 + face_chin_y
+    true_head_h = max(chin_y_abs - crown_y, 24)
+
+    # 2. Detect Left & Right eyes strictly inside the face skin blob (excluding hair_rgb bangs!)
+    ey_lo = max(face_y_min, int(face_y_min + 0.05 * face_h_skin))
+    ey_hi = min(rh, int(face_chin_y - 0.18 * face_h_skin))
+    non_skin = (~skin_m) & fg[y0:y1, x0:x1]
+    hair_dist = np.linalg.norm(roi - hair_rgb[None, None, :], axis=2)
+    # Exclude hair color AND exclude pixels far above/outside face
+    is_eye_pix = non_skin & (hair_dist > 68.0) & ((cmax < 210) | (sat > 0.34))
+    eye_boxes = []
+    eye_hexes = []
+    for ex0, ex1 in (
+        (max(face_x_min + int(0.06 * face_w_px), 0), max(face_cx_roi - int(0.08 * face_w_px), 1)),
+        (min(face_cx_roi + int(0.08 * face_w_px), rw - 1), min(face_x_max - int(0.06 * face_w_px), rw)),
+    ):
+        if ex1 <= ex0 + 4 or ey_hi <= ey_lo + 4:
+            continue
+        sub = is_eye_pix[ey_lo:ey_hi, ex0:ex1]
+        sub_rgb = roi[ey_lo:ey_hi, ex0:ex1]
+        sub_sat = sat[ey_lo:ey_hi, ex0:ex1]
+        sub_cmax = cmax[ey_lo:ey_hi, ex0:ex1]
+        ys_e, xs_e = np.nonzero(sub)
+        if ys_e.size < 10:
+            continue
+        eb_y0 = ey_lo + int(np.percentile(ys_e, 8))
+        eb_y1 = ey_lo + int(np.percentile(ys_e, 92))
+        eye_boxes.append((eb_y0, eb_y1))
+        # Vivid chromatic iris pixels (excluding black pupil/eyelash, white sclera, and hair color!)
+        iris_m = sub & (sub_sat > 0.34) & (sub_cmax > 90) & (sub_cmax < 248)
+        if int(iris_m.sum()) >= 6:
+            med_rgb = np.median(sub_rgb[iris_m], axis=0)
+            eye_hexes.append(_rgb_to_hex(med_rgb))
+        else:
+            eye_hexes.append(None)
+
+    if len(eye_boxes) >= 1:
+        eye_top_roi = int(round(float(np.mean([b[0] for b in eye_boxes]))))
+        eye_bot_roi = int(round(float(np.mean([b[1] for b in eye_boxes]))))
+        eye_h_px = max(eye_bot_roi - eye_top_roi, 8)
+    else:
+        eye_h_px = max(int(0.18 * true_head_h), 8)
+        eye_bot_roi = int(face_chin_y - 0.28 * true_head_h)
+        eye_top_roi = eye_bot_roi - eye_h_px
+
+    eye_h_over_head = float(eye_h_px) / float(true_head_h)
+    chin_gap_px = max(face_chin_y - eye_bot_roi, 4)
+    chin_gap_over_eye_h = float(chin_gap_px) / float(eye_h_px)
+    eye_center_y_frac = float((y0 + 0.5 * (eye_top_roi + eye_bot_roi)) - crown_y) / float(true_head_h)
+
+    # 3. Measure jawline width ratio (lower jaw @ 78% of eye_bot..chin vs cheek @ eye_bot)
+    jaw_row = min(rh - 1, int(eye_bot_roi + 0.65 * chin_gap_px))
+    cheek_row = min(rh - 1, int(eye_bot_roi + 0.15 * chin_gap_px))
+    jaw_xs = np.flatnonzero(skin_m[max(0, jaw_row - 2) : min(rh, jaw_row + 3), :].any(axis=0))
+    cheek_xs = np.flatnonzero(skin_m[max(0, cheek_row - 2) : min(rh, cheek_row + 3), :].any(axis=0))
+    jaw_w = float(jaw_xs[-1] - jaw_xs[0]) if jaw_xs.size >= 4 else float(face_w_px * 0.72)
+    cheek_w = float(cheek_xs[-1] - cheek_xs[0]) if cheek_xs.size >= 4 else float(face_w_px)
+    jaw_roundness = float(np.clip(jaw_w / max(cheek_w, 8.0), 0.45, 0.98))
+
+    # 4. Detect open coral/pink smiling mouth below eyes
+    m_y0 = min(rh - 1, eye_bot_roi + int(0.10 * chin_gap_px))
+    m_y1 = min(rh, face_chin_y - int(0.12 * chin_gap_px))
+    m_x0 = max(0, face_cx_roi - int(0.24 * face_w_px))
+    m_x1 = min(rw, face_cx_roi + int(0.24 * face_w_px))
+    mouth_open_pixels = 0
+    if m_y1 > m_y0 + 2 and m_x1 > m_x0 + 2:
+        m_roi = roi[m_y0:m_y1, m_x0:m_x1]
+        mr, mg, mb = m_roi[:, :, 0], m_roi[:, :, 1], m_roi[:, :, 2]
+        mouth_m = (mr > 145) & ((mr - mg) > 26) & ((mr - mb) > 18) & (mg < 185)
+        mouth_open_pixels = int(mouth_m.sum())
+    mouth_area = max((m_y1 - m_y0) * (m_x1 - m_x0), 1)
+    mouth_open_frac = float(mouth_open_pixels) / float(mouth_area)
+    rec_resting = "open_happy" if mouth_open_frac >= 0.035 else "cute_smile"
+
+    # 5. Heterochromia detection (NOTE: viewer's LEFT = anatomical RIGHT; viewer's RIGHT = anatomical LEFT!)
+    viewer_left_hex = eye_hexes[0] if len(eye_hexes) >= 1 else None
+    viewer_right_hex = eye_hexes[1] if len(eye_hexes) >= 2 else None
+    is_hetero = False
+    if viewer_left_hex and viewer_right_hex:
+        c1 = np.array([int(viewer_left_hex[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float32) / 255.0
+        c2 = np.array([int(viewer_right_hex[i : i + 2], 16) for i in (1, 3, 5)], dtype=np.float32) / 255.0
+        is_hetero = float(np.linalg.norm(c1 - c2)) > 0.22
+
+    # 6. Emit target-ratio-driven Stage 2 face_sculpt config directly matched to this 2D image!
+    face_sculpt_rec = {
+        "enabled": bool(eye_h_over_head >= 0.175 or chin_gap_over_eye_h <= 1.35),
+        "target_eye_h_over_head": round(float(np.clip(eye_h_over_head, 0.14, 0.27)), 3),
+        "target_chin_gap_over_eye_h": round(float(np.clip(chin_gap_over_eye_h, 0.72, 1.55)), 3),
+        "face_width_scale": round(float(np.clip(0.84 + 0.12 * (1.0 - np.clip((eye_h_over_head - 0.16) / 0.10, 0.0, 1.0)), 0.84, 0.96)), 3),
+        "jaw_taper": round(float(np.clip(0.82 + 0.14 * jaw_roundness, 0.84, 0.96)), 3),
+        "chin_round_lift": round(float(np.clip(0.006 + 0.008 * jaw_roundness, 0.006, 0.014)), 4),
+        "resting_expression": rec_resting,
+    }
+    return {
+        "detected": True,
+        "head_h_px": int(true_head_h),
+        "face_w_px": int(face_w_px),
+        "eye_h_px": int(eye_h_px),
+        "chin_gap_px": int(chin_gap_px),
+        "eye_h_over_head": round(eye_h_over_head, 3),
+        "chin_gap_over_eye_h": round(chin_gap_over_eye_h, 3),
+        "eye_center_y_frac": round(eye_center_y_frac, 3),
+        "jaw_roundness": round(jaw_roundness, 3),
+        "mouth_open_frac": round(mouth_open_frac, 4),
+        "recommended_resting_expression": rec_resting,
+        "detected_eyes": {
+            "anatomical_left_hex": viewer_right_hex,
+            "anatomical_right_hex": viewer_left_hex,
+            "is_heterochromia": is_hetero,
+        },
+        "recommended_face_sculpt": face_sculpt_rec,
+    }
+
+
+def render_face_match_board(ref_image: Path, rendered_front: Path, out_path: Path) -> dict[str, Any]:
+    """Create 3-panel Face Alignment Audit Board: [Original 2D Face | 3D VRM Front Face | Red/Cyan Overlay].
+    Locks BOTH crops strictly onto the measured face skin blob (eye-center & chin) so even 2D art with
+    dark/gradient backgrounds overlays pixel-for-pixel at identical scale against the 3D VRM front render!"""
+    S = 512
+
+    def crop_head_locked(p: Path) -> tuple[Image.Image, dict[str, int]]:
+        im = Image.open(p).convert("RGB")
+        w_im, h_im = im.size
+        arr = np.asarray(im, dtype=np.float32)
+        fit = measure_tpose_proportions(p, has_tall_ears=True)
+        lm = fit["landmarks_px"]
+        # Use upper 55% of image to locate the central face skin blob (immune to dark/vignette backgrounds!)
+        y_search_hi = min(h_im, max(int(lm["neck_y"] + 0.18 * max(lm["neck_y"] - lm["crown_y"], 32)), int(h_im * 0.45)))
+        roi = arr[:y_search_hi, :, :]
+        r, g, b = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+        cmax = np.maximum(np.maximum(r, g), b)
+        cmin = np.minimum(np.minimum(r, g), b)
+        sat = (cmax - cmin) / np.maximum(cmax, 1.0)
+        skin = (r > 180) & (g > 150) & (b > 130) & (r >= g - 4) & (r >= b + 4) & (sat < 0.36)
+        # Keep largest central connected skin blob = FACE
+        sc = max(1, int(math.ceil(max(y_search_hi, w_im) / 160.0)))
+        sm = skin[::sc, ::sc]
+        dh, dw = sm.shape
+        vis = np.zeros((dh, dw), dtype=bool)
+        best = None
+        best_sc = -1.0
+        for yy in range(dh):
+            for xx in range(dw):
+                if not sm[yy, xx] or vis[yy, xx]:
+                    continue
+                stk = [(yy, xx)]
+                vis[yy, xx] = True
+                pts = []
+                while stk:
+                    cy0, cx0 = stk.pop()
+                    pts.append((cy0, cx0))
+                    for dy0, dx0 in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        ny, nx = cy0 + dy0, cx0 + dx0
+                        if 0 <= ny < dh and 0 <= nx < dw and sm[ny, nx] and not vis[ny, nx]:
+                            vis[ny, nx] = True
+                            stk.append((ny, nx))
+                if len(pts) < 10:
+                    continue
+                ac = np.array(pts, dtype=np.float32)
+                dist = math.hypot(float(ac[:, 1].mean()) - dw * 0.5, (float(ac[:, 0].mean()) - dh * 0.55) * 0.6)
+                score = len(pts) / (1.0 + (dist / max(dw * 0.18, 4.0)) ** 2)
+                if score > best_sc:
+                    best_sc = score
+                    best = ac
+        if best is not None:
+            fy0 = int(best[:, 0].min() * sc)
+            fy1 = int((best[:, 0].max() + 1) * sc)
+            fx0 = int(best[:, 1].min() * sc)
+            fx1 = int((best[:, 1].max() + 1) * sc)
+            cx = int(round(0.5 * (fx0 + fx1)))
+            chin_y = fy1
+            face_w = max(fx1 - fx0, 24)
+            # Standard portrait framing driven by chin_y & face_w: chin sits at 80% down, face_w spans ~34% of box!
+            box_h = int(round(face_w / 0.34))
+            y_top = int(round(chin_y - 0.80 * box_h))
+        else:
+            crown_y = int(lm["crown_y"])
+            neck_y = int(lm["neck_y"])
+            hh = max(neck_y - crown_y, 32)
+            cx = w_im // 2
+            box_h = int(round(hh / 0.58))
+            y_top = int(round(crown_y - 0.22 * box_h))
+        x_left = cx - box_h // 2
+        canvas = Image.new("RGB", (box_h, box_h), (82, 85, 92))
+        src_x0, src_y0 = max(0, x_left), max(0, y_top)
+        src_x1, src_y1 = min(w_im, x_left + box_h), min(h_im, y_top + box_h)
+        if src_x1 > src_x0 and src_y1 > src_y0:
+            crop = im.crop((src_x0, src_y0, src_x1, src_y1))
+            canvas.paste(crop, (src_x0 - x_left, src_y0 - y_top))
+        return canvas.resize((S, S), Image.Resampling.LANCZOS), {"crown_y": int(0.24 * S), "chin_y": int(0.80 * S)}
+
+    im_ref, g_ref = crop_head_locked(ref_image)
+    im_vrm, g_vrm = crop_head_locked(rendered_front)
+
+    # Red (2D Reference) vs Cyan (3D VRM) alignment overlay
+    a_ref = np.asarray(im_ref, dtype=np.float32)
+    a_vrm = np.asarray(im_vrm, dtype=np.float32)
+    l_ref = 0.299 * a_ref[:, :, 0] + 0.587 * a_ref[:, :, 1] + 0.114 * a_ref[:, :, 2]
+    l_vrm = 0.299 * a_vrm[:, :, 0] + 0.587 * a_vrm[:, :, 1] + 0.114 * a_vrm[:, :, 2]
+    ov = np.stack([l_ref, l_vrm, l_vrm], axis=-1)
+    im_ov = Image.fromarray(np.clip(ov, 0, 255).astype(np.uint8))
+
+    header = 44
+    board = Image.new("RGB", (S * 3, S + header), (22, 24, 30))
+    draw = ImageDraw.Draw(board)
+    panels = [
+        (im_ref, "1. Original 2D Art Face"),
+        (im_vrm, "2. 3D VRM Front Face"),
+        (im_ov, "3. Overlay (Red=2D Art | Cyan=3D VRM)"),
+    ]
+    for idx, (pim, title) in enumerate(panels):
+        ox = idx * S
+        board.paste(pim, (ox, header))
+        draw.text((ox + 12, 14), title, fill=(240, 242, 248))
+        # Subtle alignment guides at Crown, Eye-mid, and Chin
+        for gy, col in ((g_ref["crown_y"], (255, 100, 120)), (int(0.56 * S), (90, 210, 255)), (g_ref["chin_y"], (255, 200, 80))):
+            draw.line([(ox, header + gy), (ox + S, header + gy)], fill=col, width=1)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    board.save(out_path)
+    return {"output": str(out_path), "size": [S * 3, S + header]}
 
 
 def draw_measured_preview(tpose_path: Path, fit: dict[str, Any], out_path: Path) -> None:
