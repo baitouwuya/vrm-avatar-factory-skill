@@ -65,16 +65,22 @@
       }
     }
   },
-  "outfit_weight_tuning": {
-    "skirt_leg_follow": 0.0,
-    "smooth_torso_leg_seam": true,
-    "weight_smooth_iters": 10
-  },
   "material_stylization": {
     "enabled": true,
     "cloth": {
       "delight_under_sleeve_ao": true,
       "under_sleeve_target_rgb": [0.87, 0.83, 0.79]
+    }
+  },
+  "lookdev": {
+    "cel_shader": {
+      "enabled": false,
+      "outline_scale": 1.0,
+      "thin_wall_outline": "auto"
+    },
+    "clean_underskirt_legs": {
+      "enabled": false,
+      "mode": "auto"
     }
   },
   "physics_spec": {
@@ -96,7 +102,10 @@
     },
     "skirt": {
       "enabled": true,
+      "physics_profile": "auto",
       "allow_long_skirt": true,
+      "min_rest_clearance_m": 0.006,
+      "expect_bare_skin": true,
       "waist_offset_torso": 0.04,
       "chains": 12,
       "bones_per_chain": 5,
@@ -141,6 +150,12 @@
   "modules": [
     {
       "name": "outfit_body",
+      "garment_type": "auto",
+      "weight_tuning": {
+        "skirt_leg_follow": 0.0,
+        "smooth_torso_leg_seam": true,
+        "weight_smooth_iters": 10
+      },
       "operation": "multiview-to-model",
       "turnaround_mode": "pixel_locked_tpose",
       "geometry_model": "P2-20260801",

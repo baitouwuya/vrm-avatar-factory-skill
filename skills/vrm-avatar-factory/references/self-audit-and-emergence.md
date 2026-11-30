@@ -27,6 +27,29 @@ When Warudo is in scope, inspect the dense full-video contact sheet and consecut
 | **Missing ornament rig.** Dangling beads or trim move as part of a rigid skull, hip, or arm | Disconnected jewelry embedded in a larger module misses secondary assignment | `unrigged_dangling_island`, neutral domain colors on the ornament, and a supported top with a free distal end | Fit a local hinge or chain along the suspended topology. Keep each bead or charm rigid within its own moving sub-island. |
 | **Scale and axis assumptions.** A Chibi wig loses fit or physics points sideways or up | Fixed cutoffs use a different body's proportions, or a Blender Z-up direction is serialized on the wrong glTF axis | Inspect proportional reach and zone measurements, `spring_gravity_direction`, identity-rotation counts, and the settled drape | Measure the skull, shoulder, forearm, hip, knee, and ankle on the current avatar. Verify downward active gravity in the export and the final runtime. |
 
+## Garment and lookdev case studies
+
+### Missing or noodle legs under a skirt
+
+1. Open the high-kick tile and the leg weight domains. Locate `incomplete_visible_leg` in `self_audit.findings` and check `self_audit.coverage.leg_and_skirt_surfaces.legs` for `gap_z_m` and `connected_to_z_m`. Follow `sample_edges` from `welded_skirt_leg_boundary` across the lining or stocking. `stress_pose_surface_tear` gives the stretched edge in `Split + high kick`.
+2. Trace which rest-pose sections enclose a single leg. Inspect `modules.outfit_body.strip.skirt_surface` in `stage2_report.json` and compare `cut_faces` and `fallback_cuffs` with the mesh. Preserve the independent tube, cut mixed faces, and retain the fitted Body through a missing span. Inspect the recessed overlap from the side and back during flexion. Check `skirt_waist_upperleg_bleed` if the apron or waist seam moves with the thigh.
+
+### Fitted shorts poke through at the back thigh or flatten at the seat
+
+1. Check rear and side views at rest and in `Split + high kick`. Compare the shorts and Body weight gradients around the true hip crease. A rigid pelvis assignment or a nearest-surface lookup from different shell radii can move the bend too low or separate the two surfaces in motion.
+2. Use `physics_spec.skirt.enabled: false` and `garment_type: "fitted"` on `outfit_body`. Verify the resolved `strip.garment_type` and inspect the `pelvis_leg_L` / `pelvis_leg_R` transfer. Its inward XY query keeps the source sample on the same side while preserving height. Compare the back-thigh silhouette with the original VRoid Body in the same pose. Reserve flared-coat hem isolation for outboard coat fabric.
+
+### Floor-length skirt inverts in an airborne spin or clips at 75° forward flexion
+
+1. Step through lift-off, rotation, and landing in consecutive runtime frames. Reproduce the forward bend and check the Stage 3 `High_Knee_75deg` sweep separately. Use the side X-ray to locate the skirt spring center and both capsule ends at each knee. World-space spring lag and a gap between leg colliders can produce distinct failures in the same skirt.
+2. Route the measured skirt to `long_v5`. Verify `center = hips`, front/side/back drape weighting, and forward-biased thigh and shin capsules that meet at the knees. Check `serialized_glb.long_skirt_physics` for `hips_center_enforced`, `knees_connected`, `min_rest_clearance_m`, and `worst_contact`. Repeat both motions after the fix. See the [A-line deep dive](deep-dives/aline-skirt-and-high-knee.md).
+
+### Baked-dark knees or speckled outlines on a white dress
+
+1. Compare the textured frame, embedded albedo, and pure-geometry board. A Tripo cavity shadow on the knee or upper thigh remains in the atlas across lighting changes. Thin double walls can cause outline speckles even with clean albedo. Compare the same shot with outlines disabled on a diagnostic copy.
+2. Enable `lookdev.clean_underskirt_legs` for intended bare skin. Inspect `serialized_glb.underskirt_leg_textures` and the inferred or measured cuff heights. Review stockings, boots, and adjacent atlas islands after the repair. If shared UVs block a repair, separate the affected islands before retrying. Resolve `ambiguous` against the design. Declare `expect_bare_skin: true` when the design calls for bare skin. Use `expect_bare_skin: false` with `auto` for intentional dark legwear.
+3. For a bright double-walled dress, enable `lookdev.cel_shader` with `thin_wall_outline: "auto"`. Inspect `stage2_report.json` → `lookdev.cel_shader.materials` for `outline_measurement` and `outline_softened`. Compare the dressed silhouette in the same view and verify the speckles are gone.
+
 ## Investigation loop
 
 1. **Hypothesize from the first visible failure.** Identify the part, view, pose, expression, and time interval. Consider which driver or contact could move it in that direction. Keep competing explanations when the images support several.
@@ -34,7 +57,7 @@ When Warudo is in scope, inspect the dense full-video contact sheet and consecut
 3. **Probe a variable that separates hypotheses.** Select the implicated vertex, edge, shell, joint segment, binding, or collider node on the fresh import. Compare its evaluated position and driven neighbors in rest and stressed poses. Isolate a chain, collider group, or morph target at a time on the diagnostic copy and preserve the original export for comparison.
 4. **Critique the result visually.** Compare the domain colors, X-ray, and stress strip with textured multi-angle views. Judge silhouette, deformation continuity, material response, and expression readability. Follow motion defects through adjacent frames.
 5. **Generalize the fix.** State the violated relationship in terms of anatomy, connectivity, transform space, skin weights, or delta composition. Change the spec when it misstates intent. For a shared script defect, fix the invariant within the current tool-edit scope. Preserve adjacent domains and intentional asymmetry.
-6. **Re-verify the changed export.** Re-import the exact revised VRM, confirm `qa_complete`, and repeat the views and stresses that exposed the defect. Re-run the Warudo review when in scope. Compare before and after at the affected location and inspect neighboring parts before delivery.
+6. **Re-verify the changed export.** Re-import the exact revised VRM with the same spec, require `qa_complete: true` and `passed: true`, and repeat the views and stresses that exposed the defect. Re-run the Warudo review when in scope. Compare before and after at the affected location and inspect neighboring parts before delivery.
 
 ### Invent a probe for an unfamiliar symptom
 
@@ -44,9 +67,9 @@ Keep each probe narrow enough to falsify a specific hypothesis and repeat it aft
 
 ## Interpreting the JSON
 
-- `self_audit.status` is `fail` for invariant violations, `review` for localized risks, or `no_findings` when the checks report neither. Informational cliff groups still require visual inspection. `qa_complete` requires the diagnostic boards and High-Contrast QA to finish for the current import.
+- `self_audit.status` is `fail` for invariant violations, `review` for localized risks, or `no_findings` when the checks report neither. Informational cliff groups still require visual inspection. `qa_complete` requires diagnostic and High-Contrast QA completion and an unchanged VRM hash. The release gate is `qa_report.json` → `passed`.
 - Reach checks sum normalized weight on each `SEC_*` chain above `0.15` and measure vertex-to-segment distance along the rest polyline. The envelope uses segment lengths, hit radii, local anatomical size, and near-axis support. Inspect the reported shell in the intended silhouette before changing a broad drape.
-- The leg check infers side from below-knee connectivity and anatomical axes before testing `> 0.05` opposite-side influence. Coverage identifies bilateral and weakly owned shells. A bridge finding requires a path connecting ankle-region cores from both sides below the knees.
-- Gravity is checked on active joints in exported glTF Y-up space. Rest clearances include each simulated tip and the factory root margin. Drapery evidence includes abrupt bends and inward/upward tilts over 32° where gravity can affect them.
+- The cross-limb check infers side from below-knee connectivity and anatomical axes before testing `> 0.05` opposite-side influence. Coverage identifies bilateral and weakly owned shells. `shoe_gap_topology_bridge` requires a path connecting ankle-region cores from both sides below the knees.
+- Gravity is checked on active joints in exported glTF Y-up space. Rest clearance checks sample the controlling joint head and simulated tip. The V5 serialized gate requires nonnegative signed clearance. Drapery evidence includes abrupt bends and inward/upward tilts over 32° where gravity can affect them.
 - Blink-drift evidence needs an independent neutral displacement. Use the sculpted base and the Neutral/Blink/Wink macros to resolve shared shifts across Basis and all targets. Facial strain uses adjacent vertices and interocular scale.
 - Dangling island evidence requires a rigid attachment, an elongated drop with plausible top support, and a free distal end. The drop threshold scales with the skull, thigh, or forearm. Confirm the intended mobility before changing the attachment.

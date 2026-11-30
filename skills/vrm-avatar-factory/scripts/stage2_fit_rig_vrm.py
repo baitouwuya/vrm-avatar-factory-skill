@@ -20,14 +20,16 @@ Generalized, fast (<45s) pipeline:
 from __future__ import annotations
 
 import argparse
+from hashlib import file_digest
 import heapq
+from importlib.util import find_spec
 import json
 import math
-import struct
 import sys
 import time
 import uuid
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import bmesh
 import bpy
@@ -36,6 +38,29 @@ from mathutils import Euler, Matrix, Vector
 from mathutils.bvhtree import BVHTree
 from mathutils.interpolate import poly_3d_calc
 
+# Blender's --python entry point does not add this script directory to sys.path.
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import apply_cel_shader
+import skirt_physics
+import underskirt_leg_textures
+from vrm_glb import (
+    GLB,
+    collider_signed_clearance,
+    node_world_matrices,
+    nonnegative_number,
+    read_accessor,
+    read_glb,
+    require_index,
+    spring_collider_indices,
+    spring_rest_samples,
+    transform_points,
+    world_to_local,
+    write_glb,
+)
+
 
 def log(*values):
     print("[stage2]", *values, flush=True)
@@ -43,17 +68,6 @@ def log(*values):
 
 def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
-
-
-def read_glb(path: Path) -> dict:
-    with path.open("rb") as handle:
-        magic, version, _total = struct.unpack("<4sII", handle.read(12))
-        if magic != b"glTF" or version != 2:
-            raise ValueError(f"not a GLB: {path}")
-        length, chunk_type = struct.unpack("<II", handle.read(8))
-        if chunk_type != 0x4E4F534A:
-            raise ValueError("GLB JSON chunk missing")
-        return json.loads(handle.read(length).decode("utf-8"))
 
 
 def enable_vrm():
@@ -167,7 +181,7 @@ HUMANOID_ALIASES = {
 def humanoid_names(base_vrm: Path, armature):
     names = {}
     try:
-        doc = read_glb(base_vrm)
+        doc = read_glb(base_vrm).document
         nodes = doc.get("nodes", [])
         for key, item in doc.get("extensions", {}).get("VRMC_vrm", {}).get("humanoid", {}).get("humanBones", {}).items():
             node = item.get("node") if isinstance(item, dict) else None
@@ -1567,7 +1581,17 @@ def strip_generated_skin(obj, body, armature, names, module: dict) -> dict:
     return stats
 
 
-def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> dict:
+def outfit_garment_type(module: dict, weight_cfg: dict) -> str:
+    """Resolve the configured outfit route before measuring any closed skirt."""
+    route = module.get("garment_type", "auto")
+    if route not in {"auto", "skirt", "fitted", "flared_coat"}:
+        raise ValueError(f"outfit_body.garment_type is invalid: {route!r}")
+    if route == "auto" and weight_cfg.get("isolate_flared_coat_hem") is True:
+        return "flared_coat"
+    return route
+
+
+def cut_interleg_bridges(obj, armature, names, module: dict, *, detect_closed_skirt: bool) -> dict:
     """Remove any thin Tripo bridge strands spanning across the midline between left and right boots/calves.
     Automatically preserves wide single-tube long skirts extending below the knee.
     Even when cut_interleg_bridges=False (e.g. long-skirt presets), ALWAYS snips inter-shoe/sole bridges
@@ -1594,7 +1618,7 @@ def cut_interleg_bridges(obj, armature, names, module: dict | None = None) -> di
     E = np.empty(len(me.edges) * 2, dtype=np.int64)
     me.edges.foreach_get("vertices", E)
     E = E.reshape(-1, 2)
-    skirt_verts = detect_skirt_components(P, E, cx, hips_p.z, uleg_z)
+    skirt_verts = detect_skirt_components(P, E, cx, hips_p.z, uleg_z) if detect_closed_skirt else set()
     is_skirt = np.zeros(len(P), dtype=bool)
     if skirt_verts:
         is_skirt[list(skirt_verts)] = True
@@ -4498,6 +4522,7 @@ def hide_and_sink_base_surface(
     occlude_full_torso=False,
     midriff_exposed=False,
     preserve_hidden_base=True,
+    skirt_leg_cuffs=None,
 ):
     """Surface-based base body occlusion + geodesic cuff-ring sinking.
     When `preserve_hidden_base=True` (default), reassigns deep-covered Body polygons to a
@@ -4588,10 +4613,25 @@ def hide_and_sink_base_surface(
         mat = bm_obj.matrix_world
         rot3 = mat.to_3x3()
         inv_rot = rot3.inverted()
+        if bm_obj == body_ref and skirt_leg_cuffs:
+            fit_body_to_skirt_cuffs(bm_obj, skirt_leg_cuffs, cx, left_sign, anat['thigh_len'])
         pos = [mat @ v.co for v in me.vertices]
         nrm = [(rot3 @ v.normal).normalized() for v in me.vertices]
 
         covered = np.zeros(nv, dtype=bool)
+        under_skirt = np.zeros(nv, dtype=bool)
+        cuff_overlap = np.zeros(nv, dtype=bool)
+        if bm_obj == body_ref and skirt_leg_cuffs:
+            thigh = anat["thigh_len"]
+            for i, w in enumerate(pos):
+                side = "left" if (w.x - cx) * left_sign >= 0 else "right"
+                profile = skirt_leg_cuffs.get(side)
+                if profile is None or w.z >= hips_z + 0.08 * thigh:
+                    continue
+                cuff = profile['z']
+                overlap = 0.13 * thigh if 'center_xy' in profile else 0.045 * thigh
+                under_skirt[i] = w.z >= cuff - overlap
+                cuff_overlap[i] = under_skirt[i] and w.z < cuff and 'center_xy' not in profile
         poke_sink = np.zeros(nv, dtype=np.float64)
 
         head_p_occ = landmark(armature, names, "head") if "head" in names else None
@@ -4646,6 +4686,13 @@ def hide_and_sink_base_surface(
             if (side_name in sleeve_sides) and abs(w.z - arm_z) < 0.11 and (sh_x - 0.025) < abs(w.x - cx) < sleeve_stop_x:
                 covered[i] = True
                 poke_sink[i] = max(poke_sink[i], 0.012 if abs(w.x - cx) > wrist_x - 0.050 else 0.0075)
+                continue
+            if under_skirt[i]:
+                # Keep an anatomical surface through the opening, recessed
+                # slightly only inside the retained cuff to avoid z-fighting.
+                if cuff_overlap[i]:
+                    covered[i] = True
+                    poke_sink[i] = 0.012 * h_scale
                 continue
             # Full-coverage tights/pants/boots (strip_bare_legs=False): occlude all VRoid leg/foot skin below hips
             if full_tights and w.z < hips_z - 0.015:
@@ -4798,6 +4845,7 @@ def hide_and_sink_base_surface(
                 dtype=bool,
             )
 
+        deep &= ~under_skirt
         # Sink EVERY covered vertex that still belongs to any surviving (non-hidden) boundary face
         # (fixes mixed-deep boundary triangles where deep verts previously skipped sinking and poked out of lace cuffs!)
         surviving_verts = np.zeros(nv, dtype=bool)
@@ -4914,6 +4962,8 @@ def build_body_weight_source(body, armature, hnames):
     arm_r_tris, arm_r_bvh = make_sub_bvh(lambda t: any(dom_dom[i] == "arm_R" for i in t))
     leg_l_tris, leg_l_bvh = make_sub_bvh(lambda t: any(dom_dom[i] == "leg_L" for i in t))
     leg_r_tris, leg_r_bvh = make_sub_bvh(lambda t: any(dom_dom[i] == "leg_R" for i in t))
+    pelvis_l_tris, pelvis_l_bvh = make_sub_bvh(lambda t: all(dom_dom[i] in ("torso", "leg_L") for i in t))
+    pelvis_r_tris, pelvis_r_bvh = make_sub_bvh(lambda t: all(dom_dom[i] in ("torso", "leg_R") for i in t))
     torso_tris, torso_bvh = make_sub_bvh(lambda t: all(dom_dom[i] in ("torso", "head") for i in t))
 
     # Masks over bone columns for strict domain isolation
@@ -4925,6 +4975,8 @@ def build_body_weight_source(body, armature, hnames):
         "arm_R_strict": (reg_arr == "arm_R"),
         "leg_L": (reg_arr == "leg_L"),
         "leg_R": (reg_arr == "leg_R"),
+        "pelvis_leg_L": (reg_arr == "leg_L") | (reg_arr == "torso"),
+        "pelvis_leg_R": (reg_arr == "leg_R") | (reg_arr == "torso"),
         "torso": (reg_arr == "torso") | (reg_arr == "head"),
     }
 
@@ -4940,6 +4992,8 @@ def build_body_weight_source(body, armature, hnames):
             "arm_R": (arm_r_tris, arm_r_bvh),
             "leg_L": (leg_l_tris, leg_l_bvh),
             "leg_R": (leg_r_tris, leg_r_bvh),
+            "pelvis_leg_L": (pelvis_l_tris, pelvis_l_bvh),
+            "pelvis_leg_R": (pelvis_r_tris, pelvis_r_bvh),
             "torso": (torso_tris, torso_bvh),
         },
         "col_masks": col_masks,
@@ -5105,7 +5159,333 @@ def detect_skirt_components(pts: np.ndarray, edges: np.ndarray, cx: float, hips_
     return skirt_verts
 
 
-def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=None, weight_cfg: dict | None = None):
+def surface_labels(count, edges):
+    """Connected components for an indexed surface graph."""
+    label = np.arange(count, dtype=np.int32)
+    a, b = edges.T
+    while True:
+        lo, hi = np.minimum(label[a], label[b]), np.maximum(label[a], label[b])
+        changed = lo != hi
+        if not changed.any():
+            return label
+        np.minimum.at(label, hi[changed], lo[changed])
+        while not np.array_equal(label, label[label]):
+            label = label[label]
+
+
+def horizontal_sections(triangles, low, high, z, tolerance):
+    """Return XY sections stitched across Tripo's coincident UV seams."""
+    active = np.flatnonzero((low < z) & (high > z))
+    if not len(active):
+        return
+    a = triangles[active]
+    b = np.roll(a, -1, axis=1)
+    cuts = (a[..., 2] < z) != (b[..., 2] < z)
+    a, b = a[cuts], b[cuts]
+    xy = a[:, :2] + ((z - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None] * (b[:, :2] - a[:, :2])
+    _, unique, inverse = np.unique(np.rint(xy / tolerance).astype(np.int64), axis=0,
+                                   return_index=True, return_inverse=True)
+    pairs = inverse.reshape(-1, 2)
+    labels = surface_labels(len(unique), pairs)[pairs[:, 0]]
+    for label in np.unique(labels):
+        mask = labels == label
+        if np.count_nonzero(mask) >= 6:
+            yield xy.reshape(-1, 2, 2)[mask].reshape(-1, 2), active[mask]
+
+
+def fit_body_to_skirt_cuffs(body, cuffs, center_x, left_sign, thigh):
+    """Fit a recessed, skinned overlap to a retained stocking or boot rim."""
+    body.data.calc_loop_triangles()
+    points = world_coords_np(body)
+    triangles = points[np.array([tuple(t.vertices) for t in body.data.loop_triangles], dtype=np.int32)]
+    low, high = triangles[..., 2].min(axis=1), triangles[..., 2].max(axis=1)
+    for side, profile in cuffs.items():
+        if 'center_xy' not in profile:
+            continue
+        z = profile['z']
+        sign = left_sign if side == 'left' else -left_sign
+        rings = [ring for ring, _ in horizontal_sections(triangles, low, high, z, 0.0001)
+                 if ((ring[:, 0] - center_x) * sign > 0).mean() >= 0.9]
+        if not rings:
+            continue
+        ring = max(rings, key=len)
+        lo, hi = ring.min(axis=0), ring.max(axis=0)
+        center = 0.5 * (lo + hi)
+        radius = 0.5 * (hi - lo)
+        target_center = np.array(profile['center_xy'])
+        target_radii = 0.92 * np.array(profile['radii_xy'])
+        attached = ((points[:, 0] - center_x) * sign > 0) & (points[:, 2] > z - 0.25 * thigh)
+        t = np.clip((points[:, 2] - z) / (0.32 * thigh), 0.0, 1.0)
+        blend = (1.0 - t * t * (3.0 - 2.0 * t)) * attached
+        fitted = (points[:, :2] - center) * (target_radii / np.maximum(radius, 1e-6)) + target_center
+        points[:, :2] += (fitted - points[:, :2]) * blend[:, None]
+    write_coords_np(body, points)
+    body.data.update()
+
+
+def prepare_skirt_surfaces(obj, armature, names, skirt_cfg):
+    """Identify independent anatomical leg tubes before any skinning or occlusion.
+
+    A leg section encloses one limb. A dress surrounds both, even if its inner
+    lining is welded to the legs. Neither height alone nor existing weights can
+    distinguish them. Use slices to find the tubes, and the welded graph to
+    preserve their physical connectivity and handle split UVs.
+    """
+    if not skirt_cfg.get("enabled", True):
+        return None
+    mesh = obj.data
+    points = world_coords_np(obj)
+    edges = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+    mesh.edges.foreach_get('vertices', edges)
+    edges = edges.reshape(-1, 2)
+    hips = np.array(landmark(armature, names, 'hips'))
+    joints = np.array([[tuple(landmark(armature, names, side + key))
+                        for key in ('Foot', 'LowerLeg', 'UpperLeg')]
+                       for side in ('left', 'right')])
+    ankle, knee, upper = joints[:, :, 2].mean(axis=0)
+    thigh = upper - knee
+    if thigh <= 0 or not len(edges):
+        return None
+    legacy = detect_skirt_components(points, edges, hips[0], hips[2], upper)
+    if not legacy:
+        return None
+    legacy_mask = np.isin(np.arange(len(points)), list(legacy))
+    mesh.calc_loop_triangles()
+    tri = np.array([tuple(t.vertices) for t in mesh.loop_triangles], dtype=np.int32)
+    triangles = points[tri]
+    low, high = triangles[..., 2].min(axis=1), triangles[..., 2].max(axis=1)
+    tolerance = 0.0001 * thigh / 0.32
+    _, weld = np.unique(np.rint(points / tolerance).astype(np.int64), axis=0, return_inverse=True)
+    weld = weld.reshape(-1)
+    welded_edges = weld[edges]
+    n_welded = int(weld.max()) + 1
+    labels = surface_labels(n_welded, welded_edges)[weld]
+    step = 0.042 * thigh
+    profiles = [[], []]
+    skirt_sections = []
+    closed_sections = {}
+    hip_spacing = abs(joints[0, 2, 0] - joints[1, 2, 0])
+    for z in np.arange(ankle + 0.06 * (knee - ankle), upper + 0.10 * thigh, step):
+        axes = np.array([[np.interp(z, row[:, 2], row[:, dim]) for dim in (0, 1)] for row in joints])
+        candidates = [[], []]
+        for ring, face_ids in horizontal_sections(triangles, low, high, z, tolerance):
+            lo, hi = ring.min(axis=0), ring.max(axis=0)
+            center, radius = 0.5 * (lo + hi), 0.5 * (hi - lo)
+            vertices = tri[face_ids].ravel()
+            below_crotch = z < upper - 0.26 * thigh
+            crosses_both = lo[0] < axes[:, 0].min() and hi[0] > axes[:, 0].max()
+            # A short skirt can also clear the thighs immediately below the
+            # crotch. Require an appreciable flare to distinguish shorts.
+            wide_enough = 2 * radius[0] > hip_spacing * (1.65 if below_crotch else 2.0)
+            if (crosses_both and wide_enough and legacy_mask[vertices].mean() > 0.55
+                    and abs(center[0] - hips[0]) < 0.35 * hip_spacing):
+                skirt_sections.append((z, vertices))
+                scaled = (ring - center) / np.maximum(radius, tolerance)
+                theta = np.arctan2(scaled[:, 1], scaled[:, 0])
+                sectors = np.floor(theta * (12.0 / math.tau)).astype(int) % 12
+                area = radius[0] * radius[1]
+                if len(np.unique(sectors)) >= 11 and area > closed_sections.get(z, (0.0, 0.0))[0]:
+                    closed_sections[z] = (area, center[1])
+            dist = np.linalg.norm(center - axes, axis=1)
+            side = int(np.argmin(dist))
+            if (crosses_both or dist[side] > 0.53 * hip_spacing or radius[0] > 0.55 * hip_spacing
+                    or radius[1] > 0.65 * hip_spacing or radius.min() < 0.06 * hip_spacing):
+                continue
+            phase = np.arctan2((ring[:, 1] - center[1]) / radius[1], (ring[:, 0] - center[0]) / radius[0])
+            if len(np.unique(np.floor((phase + math.pi) * (8 / math.tau)).astype(int) % 8)) >= 7:
+                candidates[side].append((dist[side], center, radius, vertices))
+        for side, entries in enumerate(candidates):
+            if entries:
+                _, center, radius, vertices = min(entries, key=lambda row: row[0])
+                profiles[side].append((z, center, radius, vertices))
+    if len({row[0] for row in skirt_sections}) < 2:
+        return None
+
+    cloth_ids = {int(label) for _, vertices in skirt_sections for label in labels[vertices]}
+    # A pullover hem or shorts' common pelvis can encircle both leg bones
+    # above the crotch. Require cloth below it or an independent short shell.
+    skirt_floor = min(z for z, _ in skirt_sections)
+    if skirt_floor > upper - 0.27 * thigh:
+        leg_ids = {int(label) for samples in profiles for z, _, _, vs in samples
+                   if z < upper - 0.30 * thigh for label in labels[vs]}
+        if not skirt_cfg.get('enabled', True) or not cloth_ids - leg_ids:
+            return None
+    anatomical = np.zeros(len(points), dtype=bool)
+    fallback_cuffs = {}
+    for side, (name, samples) in enumerate(zip(('left', 'right'), profiles)):
+        sign = np.sign(joints[side, 2, 0] - hips[0])
+        same_side = (points[:, 0] - hips[0]) * sign > 0
+        shoe = (same_side & (points[:, 2] < ankle + 0.12 * (knee - ankle))
+                & (np.abs(points[:, 0] - joints[side, 0, 0]) < 0.60 * hip_spacing))
+        anatomical |= shoe
+        if not samples:
+            # With no generated footwear the original Body foot stays visible.
+            cuff = min(ankle + 0.06 * (knee - ankle), float(points[shoe, 2].max())) if shoe.any() else float(points[:, 2].min())
+            fallback_cuffs[name] = {'z': float(cuff)}
+            continue
+        heights = np.array([row[0] for row in samples])
+        centers = np.array([row[1] for row in samples])
+        radii = np.array([row[2] for row in samples])
+        seed = np.unique(np.concatenate([row[3] for row in samples]))
+        seed_labels, seed_counts = np.unique(labels[seed], return_counts=True)
+        # Independent leg shells can include a joined anatomical pelvis above
+        # the last two separate loops. Keep that original surface and its UVs.
+        for label, count in zip(seed_labels, seed_counts):
+            component = labels == label
+            if label not in cloth_ids and count >= 8 and points[component, 2].max() < hips[2] + 0.34 * thigh:
+                anatomical |= component
+        centers_at_z = np.column_stack([np.interp(points[:, 2], heights, centers[:, i]) for i in range(2)])
+        radii_at_z = np.column_stack([np.interp(points[:, 2], heights, radii[:, i]) for i in range(2)])
+        # Slice evidence seeds a flood confined to the tube. The small radial
+        # margin includes coarse vertices between planes, not skirt panels.
+        distance = np.linalg.norm((points[:, :2] - centers_at_z) / (1.35 * radii_at_z + tolerance), axis=1)
+        near = ((distance < 1.0) & same_side
+                & (points[:, 2] <= min(upper + 0.10 * thigh, heights[-1] + 0.10 * thigh)))
+        near[seed] = True
+        candidate_edges = welded_edges[near[edges].all(axis=1)]
+        local = surface_labels(n_welded, candidate_edges)[weld]
+        anatomical |= near & np.isin(local, np.unique(local[seed]))
+        # The continuous lower tube must reach the upper thigh. Above a real
+        # gap the base replaces incomplete fragments as well as missing faces.
+        gap = np.flatnonzero(np.diff(heights) > 3.1 * step)
+        end = gap[0] if len(gap) else len(heights) - 1
+        if heights[0] > ankle + 0.22 * (knee - ankle) or heights[end] < upper - 0.23 * thigh:
+            if heights[0] < ankle + 0.22 * (knee - ankle):
+                fallback_cuffs[name] = {'z': float(heights[end]), 'center_xy': centers[end].tolist(), 'radii_xy': radii[end].tolist()}
+            else:
+                fallback_cuffs[name] = {'z': float(ankle)}
+    # Bring along disconnected shoe meshes (including soles lying below the
+    # ankle scan). Keep their original material and geometry intact.
+    for label in np.unique(labels[anatomical & (points[:, 2] < ankle)]):
+        component = labels == label
+        if points[component, 2].max() < ankle + 0.42 * (knee - ankle):
+            anatomical |= component
+
+    leg_faces = tri[anatomical[tri].all(axis=1)]
+    if len(leg_faces):
+        # Lace hooks, buttons and soles often export as independent shells.
+        # Attach each lower accessory to its backing tube using the surface,
+        # so it cannot stay behind when the sleeve of the boot swings out.
+        leg_surface = BVHTree.FromPolygons(points.tolist(), leg_faces.tolist(), all_triangles=True)
+        lower = points[:, 2] < knee
+        for label in np.unique(labels[lower & ~anatomical]):
+            if int(label) in cloth_ids:
+                continue
+            component = labels == label
+            if points[component, 2].max() >= knee:
+                continue
+            samples = points[component]
+            samples = samples[::max(1, len(samples) // 24)]
+            distances = [leg_surface.find_nearest(Vector(pos))[3] for pos in samples]
+            if np.percentile(distances, 65) < 0.14 * hip_spacing:
+                anatomical |= component
+
+    hem_band = legacy_mask & ~anatomical & (points[:, 2] < hips[2])
+    # Section evidence locates the main skirt. Use the original panel envelope
+    # to retain its uneven lower trim, excluding isolated inboard leg remnants.
+    section_floor = min(row[0] for row in skirt_sections)
+    hem_band &= points[:, 2] >= section_floor - 0.23 * thigh
+    if not hem_band.any():
+        return None
+    hem = float(np.percentile(points[hem_band, 2], 0.3))
+    waist = float(hips[2] + float(skirt_cfg.get('waist_offset_torso', 0.14)) *
+                  (landmark(armature, names, 'neck').z - hips[2]))
+    root_x = np.percentile(np.abs(points[hem_band, 0] - hips[0]), 98)
+    cloth = (~anatomical & (points[:, 2] >= hem - 0.10 * thigh)
+             & (points[:, 2] <= waist + 0.32 * thigh)
+             & (legacy_mask | (np.isin(labels, list(cloth_ids))
+                               & (np.abs(points[:, 0] - hips[0]) < root_x))))
+
+    # Remove the transition faces where Tripo joined the inboard anatomy to
+    # the garment. Keep the dress edge and all fully anatomical faces. The cut
+    # is a real separation, not a second set of weights on a welded vertex.
+    # A flattened skirt front needs a wider angular sector than its side.
+    # Fit the ellipse once and use the same parameterization to lay out and
+    # weight the chains, including both faces of folded or doubled panels.
+    offset = points[hem_band, :2] - hips[:2]
+    envelope = np.percentile(np.abs(offset), 88, axis=0)
+    depth_ratio = float(np.clip(envelope[1] / max(envelope[0], 1e-8), 0.45, 1.5))
+    # Do not put the chart origin in the ruffles where only one side of the
+    # dress intersects the slice. Extend the nearest complete section instead.
+    center_y = float(hips[1])
+    if closed_sections:
+        levels = sorted(closed_sections)
+        # Use the main bell, away from the waist closure and any layered hem.
+        mid = levels[len(levels) // 4 : max(len(levels) // 4 + 1, 3 * len(levels) // 4)]
+        measured_y = float(np.median([closed_sections[level][1] for level in mid]))
+        center_y += float(np.clip(measured_y - center_y, -0.35 * hip_spacing, 0.35 * hip_spacing))
+    chart_centers = [[hem, waist], [center_y, float(hips[1])]]
+    split_faces = 0
+    refined_edges = 0
+    if anatomical.any() or cloth.any():
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        layer = bm.verts.layers.int.new('skirt_surface_domain')
+        for v in bm.verts:
+            v[layer] = 2 if anatomical[v.index] else int(cloth[v.index])
+        doomed = []
+        for f in bm.faces:
+            ids = [v.index for v in f.verts]
+            leg = anatomical[ids]
+            if leg.any() and not leg.all():
+                doomed.append(f)
+        split_faces = len(doomed)
+        if doomed:
+            bmesh.ops.delete(bm, geom=doomed, context='FACES')
+        # Cut an actual planar opening at the last complete lower section. It
+        # gives the replacement Body a smooth cuff with original cloth UVs.
+        world = obj.matrix_world
+        for side, name in enumerate(('left', 'right')):
+            cuff = fallback_cuffs.get(name)
+            if cuff is None:
+                continue
+            sign = np.sign(joints[side, 2, 0] - hips[0])
+            faces = [f for f in bm.faces if all(v[layer] == 2 for v in f.verts)
+                     and ((world @ f.calc_center_median()).x - hips[0]) * sign > 0]
+            seam = {v for f in faces for v in f.verts}
+            edges_to_cut = {e for f in faces for e in f.edges}
+            if not faces:
+                continue
+            split_faces += sum((world @ f.calc_center_median()).z > cuff['z'] for f in faces)
+            bmesh.ops.bisect_plane(bm, geom=[*seam, *edges_to_cut, *faces], dist=tolerance,
+                                  plane_co=world.inverted() @ Vector((0, 0, cuff['z'])),
+                                  plane_no=world.to_3x3().transposed() @ Vector((0, 0, 1)), clear_outer=True)
+        if split_faces or fallback_cuffs:
+            unused = [v for v in bm.verts if not v.link_faces]
+            if unused:
+                bmesh.ops.delete(bm, geom=unused, context='VERTS')
+        if skirt_cfg.get('enabled', True):
+            edge_limit = 0.054 * thigh
+            world = obj.matrix_world
+            linear = world.to_3x3()
+            # The ring has an exact four-weight field. Refine only outward
+            # garment edges too coarse to sample it, then evaluate on the new
+            # coordinates. Refining before skinning preserves cloth UVs.
+            for _ in range(2):
+                long_edges = [e for e in bm.edges if all(v[layer] == 1 for v in e.verts)
+                              and min((world @ v.co).z for v in e.verts) < waist
+                              and (linear @ (e.verts[0].co - e.verts[1].co)).length > edge_limit]
+                if not long_edges:
+                    break
+                refined_edges += len(long_edges)
+                bmesh.ops.subdivide_edges(bm, edges=long_edges, cuts=1, use_grid_fill=True)
+        if split_faces or refined_edges or fallback_cuffs:
+            bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+            domains = np.array([v[layer] for v in bm.verts], dtype=np.int8)
+            bm.verts.layers.int.remove(layer)
+            bm.to_mesh(mesh)
+            mesh.update()
+            anatomical, cloth = domains == 2, domains == 1
+        bm.free()
+    return {'anatomical': anatomical, 'cloth': cloth, 'waist': waist, 'hem': hem,
+            'fallback_cuffs': fallback_cuffs, 'cut_faces': split_faces,
+            'refined_edges': refined_edges, 'depth_ratio': depth_ratio,
+            'chart_centers': chart_centers,
+            'section_top_m': [float(s[-1][0]) if s else None for s in profiles]}
+
+
+def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=None,
+                     weight_cfg: dict | None = None, *, skirt_surface=None, garment_type: str | None = None):
     src = source_cache or build_body_weight_source(body, armature, hnames)
     anat = anatomy_metrics(armature, hnames, body)
     h_scale = anat["h_scale"]
@@ -5185,8 +5565,112 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
     me.edges.foreach_get("vertices", E)
     E = E.reshape(-1, 2)
 
-    skirt_verts = detect_skirt_components(P, E, cx, hips_p.z, uleg_z)
+    if skirt_surface is not None:
+        skirt_verts = set(np.flatnonzero(skirt_surface["cloth"]))
+    elif garment_type == "skirt":
+        skirt_verts = detect_skirt_components(P, E, cx, hips_p.z, uleg_z)
+        if not skirt_verts:
+            raise ValueError(f"{obj.name}: skirt route requires a measurable skirt surface")
+    else:
+        skirt_verts = set()
     hips_col = names.index(hips_bone) if hips_bone in names else 0
+
+    if garment_type == "flared_coat" and bool(wcfg.get("isolate_flared_coat_hem", True)) and N > 0:
+        # First-principles open-front coat / split A-line hem isolation:
+        # `detect_skirt_components` stops at the shorts crotch when centerline bridging ends, which would
+        # otherwise glue open-front flared coat tails & side flaps below the crotch onto UpperLeg!
+        coat_clear_m = float(wcfg.get("coat_hem_body_clear_m", 0.017)) * h_scale
+        thigh_cyl_r = float(wcfg.get("coat_hem_thigh_cyl_r_m", 0.072)) * h_scale
+        z_coat_floor = max(knee_z + 0.12 * h_scale, uleg_z - 0.72 * max(uleg_z - knee_z, 0.12))
+        z_coat_ceil = hips_p.z + 0.08 * h_scale
+        # Compute distance of each vertex from the left & right thigh bone centerlines so bare thigh skin
+        # (radius ~4.5-6.5cm around thigh bone) can NEVER be mistaken for outboard flared coat hem!
+        t_len_c = max(uleg_z - knee_z, 0.10)
+        frac_t = np.clip((uleg_z - P[:, 2]) / t_len_c, 0.0, 1.0)
+        l_ax_x = l_ul.x + (l_kn.x - l_ul.x) * frac_t
+        l_ax_y = l_ul.y + (l_kn.y - l_ul.y) * frac_t
+        r_ax_x = r_ul.x + (r_kn.x - r_ul.x) * frac_t
+        r_ax_y = r_ul.y + (r_kn.y - r_ul.y) * frac_t
+        d_thigh_axis = np.minimum(
+            np.hypot(P[:, 0] - l_ax_x, P[:, 1] - l_ax_y),
+            np.hypot(P[:, 0] - r_ax_x, P[:, 1] - r_ax_y),
+        )
+        outside_thigh_cyl = (P[:, 2] >= uleg_z - 0.02 * h_scale) | (d_thigh_axis >= thigh_cyl_r)
+        cand_mask = (P[:, 2] >= z_coat_floor) & (P[:, 2] <= z_coat_ceil) & (np.abs(P[:, 2] - arm_z) > 0.14 * h_scale) & outside_thigh_cyl
+        if cand_mask.any():
+            body.data.calc_loop_triangles()
+            b_mw = body.matrix_world
+            b_verts = [b_mw @ v.co for v in body.data.vertices]
+            b_tris = [tuple(t.vertices) for t in body.data.loop_triangles]
+            if b_tris:
+                b_bvh = BVHTree.FromPolygons(b_verts, b_tris, all_triangles=True)
+                D_body = np.zeros(N, dtype=np.float64)
+                for vi in np.flatnonzero(cand_mask):
+                    _, _, _, d_b = b_bvh.find_nearest(Vector(P[int(vi)]))
+                    D_body[int(vi)] = float(d_b) if d_b is not None else 0.0
+                # Position-welded (0.2mm) topological BFS from waist/upper-skirt outboard cloth
+                _, cweld = np.unique(np.rint(P * 5000.0).astype(np.int64), axis=0, return_inverse=True)
+                cweld = cweld.reshape(-1)
+                cnw = int(cweld.max()) + 1
+                cadj = [[] for _ in range(cnw)]
+                for a, b in E:
+                    wa, wb = int(cweld[int(a)]), int(cweld[int(b)])
+                    if wa != wb:
+                        cadj[wa].append(wb)
+                        cadj[wb].append(wa)
+                cw_to_v = [[] for _ in range(cnw)]
+                for vi, wi in enumerate(cweld):
+                    cw_to_v[int(wi)].append(vi)
+                cw_d = np.zeros(cnw, dtype=np.float64)
+                cw_z = np.zeros(cnw, dtype=np.float64)
+                cw_cand = np.zeros(cnw, dtype=bool)
+                cw_d[cweld] = D_body
+                cw_z[cweld] = P[:, 2]
+                cw_cand[cweld] = cand_mask
+
+                # Seed waist cloth floating clear of the body.
+                c_seeds = [
+                    wi for wi in range(cnw)
+                    if cw_cand[wi]
+                    and cw_d[wi] >= coat_clear_m
+                    and hips_p.z - 0.03 * h_scale <= cw_z[wi] <= hips_p.z + 0.06 * h_scale
+                ]
+                c_vis = set(c_seeds)
+                c_stk = list(c_seeds)
+                while c_stk:
+                    u = c_stk.pop()
+                    for nb in cadj[u]:
+                        if nb not in c_vis and cw_cand[nb] and cw_d[nb] >= coat_clear_m:
+                            c_vis.add(nb)
+                            c_stk.append(nb)
+
+                # Also include small detached floating coat-hem/strap islands strictly outboard of thighs
+                detach_clear = coat_clear_m + 0.004 * h_scale
+                c_seen_det = set(c_vis)
+                for wi in range(cnw):
+                    if wi in c_seen_det or not cw_cand[wi] or cw_d[wi] < detach_clear or cw_z[wi] > hips_p.z + 0.04 * h_scale:
+                        continue
+                    comp, stk_d = [], [wi]
+                    c_seen_det.add(wi)
+                    while stk_d:
+                        cur = stk_d.pop()
+                        comp.append(cur)
+                        for nb in cadj[cur]:
+                            if nb not in c_seen_det and cw_cand[nb]:
+                                c_seen_det.add(nb)
+                                stk_d.append(nb)
+                    if 10 <= len(comp) <= 800 and float(np.min(cw_d[comp])) >= detach_clear:
+                        c_vis.update(comp)
+
+                added_coat = 0
+                for wi in c_vis:
+                    for vi in cw_to_v[wi]:
+                        if vi not in skirt_verts:
+                            skirt_verts.add(vi)
+                            added_coat += 1
+                if added_coat > 0:
+                    z_cmin = float(min(P[vi, 2] for wi in c_vis for vi in cw_to_v[wi]))
+                    log(f"flared coat-hem isolation: added {added_coat} verts (total skirt_verts={len(skirt_verts)}, z_min={z_cmin:.3f}m, clear>={coat_clear_m*1000:.1f}mm)")
 
     # Topological 0.2mm-welded flood-fill for hanging Furisode sleeve panels:
     # captures 100% of each hanging sleeve (even inner drape edges near waist!) while NEVER stealing skirt/leg verts!
@@ -5259,9 +5743,35 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
         hand_pt = l_ha if is_left else r_ha
         ax = abs(q.x - cx)
 
+        if skirt_surface is not None and skirt_surface["anatomical"][i]:
+            # Preserve the anatomical pelvis blend above the thigh, with exact
+            # side-isolated weights below it. Anchor the blend start at -0.24*thigh
+            # (gluteal fold) so the hip bend stays at the true anatomical hip height.
+            dom = "leg_L" if is_left else "leg_R"
+            pelvis_start = uleg_z - 0.24 * thigh_len
+            tris, tree = dom_bvh[dom]
+            loc, _, fi, _ = tree.find_nearest(q)
+            tri = tris[fi]
+            bary = np.maximum(poly_3d_calc([positions[k] for k in tri], loc), 0.0)
+            row = (bary @ BW[list(tri)]) * col_masks[dom]
+            if q.z > pelvis_start:
+                # Blend smoothly into a shared pelvis at the crotch. Opposite
+                # thigh BVHs never pull the inboard surface into a thin web.
+                rise = float(np.clip((q.z - pelvis_start) / (hips_p.z - pelvis_start), 0.0, 1.0))
+                hip_mix = rise * rise * (3.0 - 2.0 * rise)
+                row *= (1.0 - hip_mix) / max(float(row.sum()), 1e-6)
+                row[hips_col] += hip_mix
+            if row.sum() > 1e-6:
+                W[i] = row / row.sum()
+            else:
+                W[i, hips_col] = 1.0
+            v_domains.append(dom if q.z <= pelvis_start else "inner_pelvis")
+            continue
+
         # Single-tube skirt bell below waist (all cohesive skirt/petticoat/apron/lace components) -> Hips + optional smooth cliff-free front-thigh/shin drape!
-        if i in skirt_verts and q.z < hips_p.z + 0.28 * torso_len and abs(q.z - arm_z) > 0.14 * h_scale:
-            sk_leg_follow = float(wcfg.get("skirt_leg_follow", 0.0))
+        if i in skirt_verts and (skirt_surface is not None or
+                (q.z < hips_p.z + 0.28 * torso_len and abs(q.z - arm_z) > 0.14 * h_scale)):
+            sk_leg_follow = 0.0 if skirt_surface is not None else float(wcfg.get("skirt_leg_follow", 0.0))
             if sk_leg_follow > 1e-4 and q.z < hips_p.z and q.y < hips_p.y + 0.08 * h_scale:
                 # Smoothly ramp UpperLeg -> LowerLeg drape on front/side skirt (zero cliff across midline x=cx or knee!)
                 tz_f = max(0.0, min(1.0, (hips_p.z - q.z) / max(0.14 * h_scale, 0.07)))
@@ -5348,8 +5858,51 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
             v_domains.append(dom)
             continue
 
+        # Non-skirt outfits (fitted shorts / pants / bodysuits): preserve VRoid Body's exact
+        # anatomical Hips <-> UpperLeg gradient right at the true hip crease (~uleg_z - 3cm)
+        # while staying strictly side-isolated (L never steals R thigh weights) so shorts follow
+        # the thighs smoothly without rigid-Hips lock or buttocks flattening!
+        if garment_type == "fitted" and q.z < hips_p.z + 0.14 * thigh_len:
+            pelvis_cut = uleg_z - 0.24 * thigh_len
+            if q.z < pelvis_cut:
+                dom = "leg_L" if is_left else "leg_R"
+                tris, tree = dom_bvh[dom]
+                loc, _, fi, _ = tree.find_nearest(q)
+                tri = tris[fi]
+                bary = np.maximum(poly_3d_calc([positions[k] for k in tri], loc), 0.0)
+                w_row = (bary @ BW[list(tri)]) * col_masks[dom]
+                s = float(w_row.sum())
+                if s > 1e-6:
+                    W[i] = w_row / s
+                else:
+                    fb = hnames.get("leftLowerLeg" if is_left else "rightLowerLeg", hips_bone)
+                    W[i, names.index(fb) if fb in names else hips_col] = 1.0
+                v_domains.append(dom)
+            else:
+                pdom = "pelvis_leg_L" if is_left else "pelvis_leg_R"
+                tris, tree = dom_bvh[pdom]
+                # Keep height fixed and bias the nearest-surface query toward the same thigh.
+                # Different shell radii can still hit different source triangles.
+                leg_ref = l_ul if is_left else r_ul
+                q_proj = Vector((
+                    leg_ref.x + (q.x - leg_ref.x) * 0.50,
+                    leg_ref.y + (q.y - leg_ref.y) * 0.50,
+                    q.z,
+                ))
+                loc, _, fi, _ = tree.find_nearest(q_proj)
+                tri = tris[fi]
+                bary = np.maximum(poly_3d_calc([positions[k] for k in tri], loc), 0.0)
+                w_row = (bary @ BW[list(tri)]) * col_masks[pdom]
+                s = float(w_row.sum())
+                if s > 1e-6:
+                    W[i] = w_row / s
+                else:
+                    W[i, hips_col] = 1.0
+                v_domains.append(pdom)
+            continue
+
         # Lower-leg / sock / boot domain (strictly separated L vs R, never floods across midline!)
-        if (i not in skirt_verts) and (q.z < uleg_z - hem_drop_below_uleg):
+        if skirt_surface is None and (i not in skirt_verts) and (q.z < uleg_z - hem_drop_below_uleg):
             dom = "leg_L" if is_left else "leg_R"
             tris, tree = dom_bvh[dom]
             loc, _, fi, _ = tree.find_nearest(q)
@@ -5419,12 +5972,18 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
     # Fast vectorized topological smoothing (bridging glTF UV-seam splits via 0.2mm positional weld so
     # armpit/shoulder/chest UV seams NEVER tear apart under extreme arm-raise or dance poses!)
     if len(E) > 0:
-        allowed_pairs = [{"torso", "arm_L"}, {"torso", "arm_R"}, {"torso", "skirt"}]
+        allowed_pairs = [{"torso", "arm_L"}, {"torso", "arm_R"}, {"torso", "skirt"},
+                         {"inner_pelvis", "leg_L"}, {"inner_pelvis", "leg_R"},
+                         {"torso", "pelvis_leg_L"}, {"torso", "pelvis_leg_R"},
+                         {"pelvis_leg_L", "leg_L"}, {"pelvis_leg_R", "leg_R"}]
         if smooth_torso_leg_seam:
             allowed_pairs.extend([{"torso", "leg_L"}, {"torso", "leg_R"}])
+        pelvis_mid_z = uleg_z - 0.14 * thigh_len
         same_ok = np.array([
             (v_domains[int(a)] == v_domains[int(b)])
             or ({v_domains[int(a)], v_domains[int(b)]} in allowed_pairs)
+            or ({v_domains[int(a)], v_domains[int(b)]} == {"pelvis_leg_L", "pelvis_leg_R"}
+                and min(P[int(a), 2], P[int(b), 2]) >= pelvis_mid_z)
             for a, b in E
         ], dtype=bool)
         Es = E[same_ok]
@@ -5432,6 +5991,8 @@ def transfer_weights(obj, body, armature, hnames, domain="auto", source_cache=No
         w_keys = {}
         for i in range(N):
             k = (int(round(P[i, 0] * 5000.0)), int(round(P[i, 1] * 5000.0)), int(round(P[i, 2] * 5000.0)))
+            if skirt_surface is not None:
+                k = (*k, bool(skirt_surface["anatomical"][i]))
             w_keys.setdefault(k, []).append(i)
         seam_groups = [idxs for idxs in w_keys.values() if len(idxs) > 1]
 
@@ -6168,7 +6729,7 @@ def split_hairclip_physics_part(module_objects: dict, armature, names: dict, spe
     }
 
 
-def make_secondary_chains(armature, names, module_objects, spec):
+def make_secondary_chains(armature, names, module_objects, spec, skirt_surfaces, *, build_skirt_chains: bool):
     physics = spec.get("physics_spec", {})
     all_chains = []
     inv = armature.matrix_world.inverted()
@@ -6176,6 +6737,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
     hips = landmark(armature, names, "hips")
     chest_key = "upperChest" if "upperChest" in names else "chest"
     chest = landmark(armature, names, chest_key)
+    skirt_drivers = {}
     left_sign = 1.0 if (landmark(armature, names, "leftUpperArm").x >= 0) else -1.0
     anat = anatomy_metrics(armature, names)
     h_scale = anat["h_scale"]
@@ -6877,9 +7439,10 @@ def make_secondary_chains(armature, names, module_objects, spec):
         # 3. Radial Skirt Ring (supports both mini-skirts and full calf-length Victorian skirts!)
         outfit = module_objects.get("outfit_body", [])
         skirt_cfg = physics.get("skirt", {})
-        if skirt_cfg.get("enabled", True) and outfit:
+        if build_skirt_chains:
             # Restrict skirt-hem measurement to actual Hips/skirt-weighted vertices so ruffled ankle socks
             # and hanging furisode sleeves NEVER fool allow_long_skirt into stretching SEC_Skirt to the ankles!
+            measured = [(o, skirt_surfaces[o.name]) for o in outfit if o.name in (skirt_surfaces or {})]
             opts_all = np.vstack([world_coords_np(o) for o in outfit])
             opts_sk_list = []
             for o_sk in outfit:
@@ -6912,6 +7475,17 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 radius = float(np.percentile(radii, 92))
             else:
                 z_hem, radius = z_hem_est, 0.24 * h_scale
+            depth_ratio = 1.0
+            chart_centers = None
+            if measured:
+                depth_ratio = float(np.median([item["depth_ratio"] for _, item in measured]))
+                z_waist = max(item["waist"] for _, item in measured)
+                z_hem = min(item["hem"] for _, item in measured)
+                opts = np.vstack([world_coords_np(o)[item["cloth"]] for o, item in measured])
+                band = opts[(opts[:, 2] <= z_waist) & (opts[:, 2] >= z_hem - 0.04 * thigh_len)]
+                chart_centers = next((item['chart_centers'] for _, item in measured if item['chart_centers']), None)
+                if chart_centers is None:
+                    chart_centers = [[z_hem, z_waist], [hips.y, hips.y]]
             log(f"skirt ring scan: skirt_pts={len(opts)} z_waist={z_waist:.3f} z_hem={z_hem:.3f} is_long={(z_waist - z_hem) > 0.35 * h_scale}")
             n_chains = int(skirt_cfg.get("chains", 8))
             is_long_skirt = (z_waist - z_hem) > 0.35 * h_scale
@@ -6933,7 +7507,28 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 ang_off = 0.5 if (is_long_skirt and n_chains % 2 == 0) else 0.0
                 angle = math.tau * (sector + ang_off) / n_chains
                 ca, sa = math.cos(angle), math.sin(angle)
-                if is_long_skirt and len(band) > 80:
+                if measured and len(band) >= n_chains * 4:
+                    # Fit each meridian on the actual skirt. Mid-sector stretch
+                    # is shared between its two adjacent meridians at skinning.
+                    offset = band[:, :2] - np.array(hips)[:2]
+                    offset[:, 1] = (band[:, 1] - np.interp(band[:, 2], *chart_centers)) / depth_ratio
+                    radial = np.linalg.norm(offset, axis=1)
+                    theta = np.arctan2(offset[:, 1], offset[:, 0])
+                    angular_distance = np.abs((theta - angle + math.pi) % math.tau - math.pi)
+                    root_drop = min(0.26 * (z_waist - z_hem), 0.34 * thigh_len)
+                    zs = np.linspace(z_waist - root_drop, z_hem - 0.035 * thigh_len, n_sk_pts)
+                    pts = []
+                    for z_s in zs:
+                        score = angular_distance / (math.tau / n_chains) + np.abs(band[:, 2] - z_s) / max((z_waist - z_hem) / n_sk_pts, 1e-4)
+                        local = np.argpartition(score, min(17, len(score) - 1))[:18]
+                        r_s = float(np.percentile(radial[local], 68))
+                        if pts:
+                            previous_y = float(np.interp(pts[-1][2], *chart_centers))
+                            previous_r = math.hypot(pts[-1][0] - hips.x, (pts[-1][1] - previous_y) / depth_ratio)
+                            r_s = max(r_s, previous_r - 0.24 * (pts[-1][2] - z_s))
+                        center_y = float(np.interp(z_s, *chart_centers))
+                        pts.append((hips.x + ca * r_s, center_y + sa * r_s * depth_ratio, float(z_s)))
+                elif is_long_skirt and len(band) > 80:
                     zs = np.linspace(z_waist - 0.02 * h_scale, z_hem + 0.015 * h_scale, n_sk_pts)
                     pts = []
                     knee_x = None
@@ -6977,10 +7572,32 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         (hips.x + ca * radius * 0.88, hips.y + sa * radius * 0.88, z_waist - (z_waist - z_hem) * 0.70),
                         (hips.x + ca * radius * 1.00, hips.y + sa * radius * 1.00, z_hem),
                     ]
+                parent = "hips"
+                if measured and is_long_skirt:
+                    # Both thighs contribute across the front and back. The
+                    # continuous distribution avoids a left/right split in
+                    # the cloth, while the sides still follow the nearest leg.
+                    left_mix = 0.5 + 0.5 * ca * left_sign
+                    left_mix = left_mix * left_mix * (3.0 - 2.0 * left_mix)
+                    strength = 0.91 * (1.0 - 0.32 * max(sa, 0.0))
+                    for side, blend in (("left", left_mix), ("right", 1.0 - left_mix)):
+                        influence = strength * blend
+                        if influence <= 1e-4:
+                            continue
+                        source = edit[names[side + "UpperLeg"]]
+                        driver = edit.new(f"Skirt_Drape_{sector}_{side}")
+                        driver.head = source.head
+                        driver.tail = source.head + (source.tail - source.head).normalized() * (0.15 * thigh_len)
+                        driver.roll = source.roll
+                        driver.parent = edit[names["hips"] if parent == "hips" else parent]
+                        # The VRM exporter omits nondeforming intermediary bones.
+                        driver.use_deform = True
+                        skirt_drivers[driver.name] = (source.name, influence)
+                        parent = driver.name
                 chain(
                     f"Skirt_{sector}",
                     pts,
-                    "hips",
+                    parent,
                     "outfit_body",
                     {
                         "z_waist": z_waist,
@@ -6988,8 +7605,10 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         "radius": radius,
                         "is_long_skirt": is_long_skirt,
                         "skirt_leg_follow": sk_leg_follow_cfg,
-                        "hide_interior_leg_cavity": bool(skirt_cfg.get("hide_interior_leg_cavity", False)),
-                        "interior_leg_cavity_above_hem_m": float(skirt_cfg.get("interior_leg_cavity_above_hem_m", 0.10)),
+                        "sector_angle": angle,
+                        "depth_ratio": depth_ratio,
+                        "chart_centers": chart_centers,
+                        "thigh_driven": parent != "hips",
                         "max_blend": float(skirt_cfg.get("weight_blend", 0.95 if (is_long_skirt and sk_leg_follow_cfg <= 0.15) else 0.84)),
                     },
                 )
@@ -7056,7 +7675,7 @@ def make_secondary_chains(armature, names, module_objects, spec):
 
         # 5B. Back Waist Bow Ribbons (large rear apron bow tails protruding behind waist, rooted at hips!)
         bb_cfg = physics.get("back_bow", {})
-        if bb_cfg.get("enabled", False) and outfit:
+        if bb_cfg.get("enabled", False) and outfit and not any(o.name in (skirt_surfaces or {}) for o in outfit):
             opts = np.vstack([world_coords_np(o) for o in outfit])
             bb_z_top = float(hips.z) + float(bb_cfg.get("z_top_offset_m", 0.14)) * h_scale
             bb_z_bot = float(hips.z) + float(bb_cfg.get("z_bot_offset_m", -0.22)) * h_scale
@@ -7550,9 +8169,14 @@ def make_secondary_chains(armature, names, module_objects, spec):
                 arm_gidxs_p = {g.index for g in obj_out.vertex_groups if classify_group(g.name).startswith("arm_")}
                 clasp_boxes = []
                 cand_islands = []
+                measured_layout = (skirt_surfaces or {}).get(obj_out.name)
                 for isl in raw_islands:
                     if isl["z0"] < z_min_lim or isl["z1"] > z_max_lim:
                         continue
+                    if measured_layout is not None:
+                        members = isl["verts"]
+                        if measured_layout["anatomical"][members].any() or measured_layout["cloth"][members].mean() >= 0.5:
+                            continue
                     if arm_gidxs_p:
                         sample_vs = isl["verts"][::max(1, len(isl["verts"]) // 30)]
                         arm_frac = sum(
@@ -7675,10 +8299,20 @@ def make_secondary_chains(armature, names, module_objects, spec):
 
     finally:
         bpy.ops.object.mode_set(mode="OBJECT")
+    for driver_name, (source_name, influence) in skirt_drivers.items():
+        constraint = armature.pose.bones[driver_name].constraints.new("COPY_ROTATION")
+        constraint.name = "Skirt thigh clearance"
+        constraint.target = armature
+        constraint.subtarget = source_name
+        constraint.owner_space = "LOCAL"
+        constraint.target_space = "LOCAL"
+        constraint.mix_mode = "ADD"
+        constraint.influence = influence
+    bpy.context.view_layer.update()
     return all_chains
 
 
-def add_scoped_secondary_weights(module_objects, armature, chains, names, max_blend=0.82):
+def add_scoped_secondary_weights(module_objects, armature, chains, names, max_blend=0.82, skirt_surfaces=None):
     """Region-scoped smooth Gaussian secondary weights (NEVER hijacks bodice, sleeves, socks, or boots!)."""
     if not chains:
         return 0
@@ -8072,6 +8706,8 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
         r_inner = 0.040 if pure_spring_long else 0.095
         r_ramp = 0.035 if pure_spring_long else 0.060
         for obj in module_objects["outfit_body"]:
+            if obj.name in (skirt_surfaces or {}):
+                continue  # The measured shell uses a continuous ring chart below.
             pts_w = world_coords_np(obj)
             leg_gidxs = {g.index for g in obj.vertex_groups if classify_group(g.name).startswith("leg_")}
             arm_gidxs = {g.index for g in obj.vertex_groups if classify_group(g.name).startswith("arm_")}
@@ -8113,36 +8749,6 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
                     if apply_to_vertex(obj, obj.data.vertices[vi], sw, blend_f):
                         changed += 1
 
-
-            if pure_spring_long and leg_gidxs and bool(smeta.get("hide_interior_leg_cavity", False)):
-                z_boot_cut = z_hem + float(smeta.get("interior_leg_cavity_above_hem_m", 0.10))
-                sk_gidxs = {g.index for g in obj.vertex_groups if "SEC_Skirt" in g.name}
-                cav_v = np.zeros(len(pts_w), dtype=bool)
-                for vi, w_arr in enumerate(pts_w):
-                    z = float(w_arr[2])
-                    if z <= z_boot_cut or z >= z_waist - 0.02:
-                        continue
-                    r_xy = math.hypot(float(w_arr[0]) - hips.x, float(w_arr[1]) - hips.y)
-                    if r_xy >= 0.145:
-                        continue
-                    w_leg = sum(g.weight for g in obj.data.vertices[vi].groups if g.group in leg_gidxs)
-                    w_sk = sum(g.weight for g in obj.data.vertices[vi].groups if g.group in sk_gidxs)
-                    if w_leg > 0.50 and w_sk < 0.20:
-                        cav_v[vi] = True
-                if cav_v.any():
-                    bm_c = bmesh.new()
-                    bm_c.from_mesh(obj.data)
-                    bm_c.verts.ensure_lookup_table()
-                    del_f = [f for f in bm_c.faces if all(cav_v[v.index] for v in f.verts)]
-                    if del_f:
-                        bmesh.ops.delete(bm_c, geom=del_f, context="FACES")
-                        loose_v = [v for v in bm_c.verts if not v.link_faces]
-                        if loose_v:
-                            bmesh.ops.delete(bm_c, geom=loose_v, context="VERTS")
-                        bm_c.to_mesh(obj.data)
-                        obj.data.update()
-                        log(f"deleted {len(del_f)} interior dark leg-cavity faces above z={z_boot_cut:.3f}m inside long skirt")
-                    bm_c.free()
 
     # 4. Tail -> either dedicated tail module (curved smooth root-to-tip ramp or compact) or embedded rear tail bulge
     if tail_chains:
@@ -8488,7 +9094,8 @@ def add_scoped_secondary_weights(module_objects, armature, chains, names, max_bl
     return changed
 
 
-def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iters: int | None = None, head_z_ref: float | None = None) -> dict:
+def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iters: int | None = None,
+                             head_z_ref: float | None = None, skirt_surfaces=None) -> dict:
     """Post-SpringBone topological weight smoothing + 0.2mm UV-seam unification + Soft-Top-4
     eliminating boundary weight cliffs introduced by region-scoped SpringBone weight assignment
     while preserving strict anatomical isolation (never blends leg_L <-> leg_R or skirt <-> leg).
@@ -8551,6 +9158,9 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
                     v_dom.append("skirt")
                 else:
                     v_dom.append(d0)
+
+            if obj.name in (skirt_surfaces or {}):
+                original_anatomy = W[skirt_surfaces[obj.name]['anatomical']].copy()
 
             E = np.empty(len(me.edges) * 2, dtype=np.int64)
             me.edges.foreach_get("vertices", E)
@@ -8615,6 +9225,10 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
                 if not any(bp.issubset(doms_s) for bp in blocked_pairs):
                     W[idxs] = W[idxs].mean(axis=0)
 
+            if obj.name in (skirt_surfaces or {}):
+                anatomy = skirt_surfaces[obj.name]['anatomical']
+                W[anatomy] = original_anatomy
+
             # Clean Direct Top-4 normalization (NEVER subtract 5th weight — subtracting 5th weight wipes out
             # distributed multi-bone SEC_Skirt chains against single rigid J_Bip_C_Hips and creates neutral_bone=1.0 holes!)
             if n_c > 4:
@@ -8667,6 +9281,74 @@ def smooth_secondary_weights(module_objects, armature, iters: int = 6, hair_iter
     return report
 
 
+def skin_measured_skirts(module_objects, chains, names, armature, skirt_surfaces):
+    """Assign a periodic angle/height field with at most four weights throughout.
+
+    Each cell shares its edge weights with its neighbors. Evaluating the same
+    field on pleats, lining and UV duplicates avoids hard nearest-joint changes.
+    A common Hips row above the first spring joint anchors the waistband.
+    """
+    ring = [c for c in chains if c["label"].startswith("Skirt_")]
+    if not ring or not skirt_surfaces:
+        return 0
+    hips = landmark(armature, names, "hips")
+    meta = ring[0]["scope_meta"]
+    rows = np.array([meta["z_waist"], *[p[2] for p in ring[0]["points"][:-1]]])
+    pitch = math.tau / len(ring)
+    angle0 = meta["sector_angle"]
+    hip_width = (landmark(armature, names, 'leftUpperLeg') - landmark(armature, names, 'rightUpperLeg')).length
+    painted = 0
+    for obj in module_objects.get("outfit_body", []):
+        layout = skirt_surfaces.get(obj.name)
+        if layout is None:
+            continue
+        candidates = np.flatnonzero(layout["cloth"])
+        points = world_coords_np(obj)
+        center_ys = np.interp(points[:, 2], *meta['chart_centers']) if meta['chart_centers'] else np.full(len(points), hips.y)
+        indices = {g.index: g.name for g in obj.vertex_groups}
+        for vi in candidates:
+            v = obj.data.vertices[int(vi)]
+            # A rear appendage can extend through the skirt's depth range.
+            if any(indices[g.group].startswith("SEC_Tail_") and g.weight > 0.25 for g in v.groups):
+                continue
+            x, y, z = points[vi]
+            if z >= rows[0]:
+                continue
+            dx = x - hips.x
+            dy = (y - center_ys[vi]) / meta['depth_ratio']
+            # The skirt chart has a singularity at its center. Keep the
+            # narrow interior waist lining on a common Hips field there.
+            depth = math.hypot(x - hips.x, y - hips.y)
+            radius_fade = float(np.clip((depth / hip_width - 0.28) / 0.92, 0.0, 1.0))
+            radius_fade = radius_fade * radius_fade * (3.0 - 2.0 * radius_fade)
+            # Limit the radial fade to the near-waist lining. Lower drapery
+            # must move as a sheet, even where a pleat rolls toward the axis.
+            below_waist = float(np.clip(((rows[0] - z) / hip_width - 0.50) / 1.15, 0.0, 1.0))
+            below_waist = below_waist * below_waist * (3.0 - 2.0 * below_waist)
+            z = rows[0] + (z - rows[0]) * (radius_fade + below_waist * (1.0 - radius_fade))
+            u = ((math.atan2(dy, dx) - angle0) / pitch) % len(ring)
+            sector = int(u) % len(ring)
+            fu = u - int(u)
+            row = int(np.clip(np.searchsorted(-rows, -z, side="right") - 1, 0, len(rows) - 2))
+            fv = float(np.clip((rows[row] - z) / (rows[row] - rows[row + 1]), 0.0, 1.0))
+            if row == 0:
+                fv = fv * fv * (3.0 - 2.0 * fv)
+            weights = {}
+            for col, w_col in ((sector, 1.0 - fu), ((sector + 1) % len(ring), fu)):
+                for r, w_row in ((row, 1.0 - fv), (row + 1, fv)):
+                    bone = names["hips"] if r == 0 else ring[col]["bones"][r - 1]
+                    weights[bone] = weights.get(bone, 0.0) + w_col * w_row
+            # Keep zero-weight influences out of the exported glTF skin.
+            for group in list(v.groups):
+                obj.vertex_groups[group.group].remove([int(vi)])
+            for bone, weight in weights.items():
+                if weight > 1e-6:
+                    vg = obj.vertex_groups.get(bone) or obj.vertex_groups.new(name=bone)
+                    vg.add([int(vi)], weight, "REPLACE")
+            painted += 1
+    return painted
+
+
 def add_sphere_collider(armature, bone_name, world_position, radius) -> str:
     """Create a VRM 1.0 Sphere collider and return its stable UUID string (never a volatile RNA pointer)."""
     sb = armature.data.vrm_addon_extension.spring_bone1
@@ -8698,6 +9380,84 @@ def add_collider_group(armature, name, collider_uuids: list[str]) -> tuple[str, 
         bpy.ops.vrm.add_spring_bone1_collider_group_collider(armature_object_name=armature.name, collider_group_index=group_index)
         sb.collider_groups[group_index].colliders[-1].collider_uuid = cid
     return gid, str(name)
+
+
+def author_long_skirt_physics(armature, names, *, margin: float) -> None:
+    """Apply the shared plan to Blender bone constraints and VRM Add-on properties."""
+    sb = armature.data.vrm_addon_extension.spring_bone1
+    if any(group.vrm_name == skirt_physics.COLLIDER_GROUP for group in sb.collider_groups):
+        raise ValueError("The base rig already has SkirtLegCapsules. Replace its springs before fitting a new skirt.")
+
+    bones = list(armature.data.bones)
+    bone_indices = {bone.name: index for index, bone in enumerate(bones)}
+    humanoid = {key: {"node": bone_indices[names[key]]} for key in skirt_physics.HUMANOID_KEYS}
+    # Blender world (x, y, z) becomes glTF world (x, z, -y). The add-on
+    # writes the collider properties directly in each bone's local axes.
+    to_gltf = np.array(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)), dtype=np.float64)
+    armature_world = to_gltf @ np.asarray(armature.matrix_world, dtype=np.float64)
+    rest_worlds = [armature_world @ np.asarray(bone.matrix_local, dtype=np.float64) for bone in bones]
+    nodes = []
+    for index, bone in enumerate(bones):
+        local = rest_worlds[index]
+        if bone.parent is not None:
+            local = np.linalg.solve(rest_worlds[bone_indices[bone.parent.name]], local)
+            local[3] = (0.0, 0.0, 0.0, 1.0)
+        node = {
+            "name": bone.name,
+            "matrix": local.flatten(order="F").tolist(),
+            "children": [bone_indices[child.name] for child in bone.children],
+        }
+        pose_bone = armature.pose.bones[bone.name]
+        constraint = pose_bone.constraints.get("Skirt thigh clearance")
+        if constraint is not None:
+            node["extensions"] = {"VRMC_node_constraint": {"constraint": {"rotation": {
+                "source": bone_indices[constraint.subtarget], "weight": float(constraint.influence),
+            }}}}
+        nodes.append(node)
+    spring_rows = [{"name": spring.vrm_name, "joints": [
+        {"node": bone_indices[joint.node.bone_name], "hitRadius": float(joint.hit_radius)}
+        for joint in spring.joints
+    ]} for spring in sb.springs]
+    document = {"nodes": nodes, "extensions": {
+        "VRMC_vrm": {"specVersion": "1.0", "humanoid": {"humanBones": humanoid}},
+        "VRMC_springBone": {"specVersion": "1.0", "springs": spring_rows},
+    }}
+    # Leave room for Blender's float32 bone transforms and shape fields.
+    plan = skirt_physics.plan_long_skirt(document, margin=margin + 1e-5)
+    for index, drape in plan.drapes.items():
+        bone = bones[index]
+        pose_bone = armature.pose.bones[bone.name]
+        # The VRM Add-on marks both Bone and PoseBone for version-independent extras export.
+        bone[skirt_physics.DRAPE_BASE_KEY] = drape.baseline
+        pose_bone[skirt_physics.DRAPE_BASE_KEY] = drape.baseline
+        pose_bone.constraints["Skirt thigh clearance"].influence = drape.weight
+
+    collider_ids = []
+    for row in plan.colliders:
+        result = bpy.ops.vrm.add_spring_bone1_collider(armature_object_name=armature.name)
+        if "FINISHED" not in result:
+            raise RuntimeError(f"VRM Add-on failed to create a {skirt_physics.COLLIDER_GROUP} collider")
+        collider = sb.colliders[-1]
+        collider.node.bone_name = bones[row["node"]].name
+        kind, geometry = next(iter(row["shape"].items()))
+        collider.shape_type = "Capsule" if kind == "capsule" else "Sphere"
+        shape = getattr(collider.shape, kind)
+        shape.radius = geometry["radius"]
+        shape.offset = geometry["offset"]
+        if kind == "capsule":
+            shape.tail = geometry["tail"]
+        collider_ids.append(str(collider.uuid))
+    group_id, _ = add_collider_group(armature, skirt_physics.COLLIDER_GROUP, collider_ids)
+    for index, row in plan.springs.items():
+        spring = sb.springs[index]
+        spring.center.bone_name = bones[plan.hips].name
+        spring.collider_groups.add().collider_group_uuid = group_id
+        for joint, source in zip(spring.joints, row["joints"], strict=True):
+            joint.stiffness = source["stiffness"]
+            joint.drag_force = source["dragForce"]
+            joint.gravity_power = source["gravityPower"]
+            joint.hit_radius = source["hitRadius"]
+    bpy.context.view_layer.update()
 
 
 def add_spring(armature, name, chain, group_refs: list[tuple[str, str]], physics) -> dict:
@@ -9115,47 +9875,31 @@ def filter_safe_motion_path_groups(
     return safe
 
 
-def spring_overlap_report(armature):
-    """Root-inclusive SpringBone rest-overlap check: checks BOTH bone.head_local (TRUE VRM 1.0 joint node
-    position, including root joints *_1!) and bone.tail_local against every assigned Sphere collider."""
-    sb = armature.data.vrm_addon_extension.spring_bone1
-    colliders = {}
-    for collider in sb.colliders:
-        if collider.shape_type != "Sphere" or not collider.bpy_object:
-            continue
-        colliders[collider.uuid] = (Vector(collider.bpy_object.matrix_world.translation), float(collider.shape.sphere.radius), collider.uuid)
-    group_colliders = {group.uuid: {item.collider_uuid for item in group.colliders} for group in sb.collider_groups}
+def spring_overlap_report(document: dict) -> dict:
+    """Check serialized spheres and capsules with the Stage 3 head/tip convention."""
+    spring_bone = document.get("extensions", {}).get("VRMC_springBone", {})
+    worlds, parents = node_world_matrices(document)
+    colliders = spring_bone.get("colliders", [])
     overlaps = []
-    min_clearance = 999.0
-    for spring in sb.springs:
-        linked_ids = set()
-        for sg in spring.collider_groups:
-            linked_ids.update(group_colliders.get(sg.collider_group_uuid, set()))
-        for joint in spring.joints:
-            bone = armature.data.bones.get(joint.node.bone_name)
-            if not bone:
-                continue
-            head_w = armature.matrix_world @ bone.head_local
-            tail_w = armature.matrix_world @ bone.tail_local
-            for cid in linked_ids:
-                if cid not in colliders:
-                    continue
-                center, radius, _ = colliders[cid]
-                for pt_tag, pt_w in (("head", head_w), ("tail", tail_w)):
-                    clr = (pt_w - center).length - (radius + float(joint.hit_radius))
-                    if clr < min_clearance:
-                        min_clearance = clr
-                    if clr < -1e-6:
-                        overlaps.append({
-                            "spring": spring.vrm_name,
-                            "bone": bone.name,
-                            "end": pt_tag,
-                            "collider": cid,
-                            "overlap_m": round(float(-clr), 5),
-                        })
+    minimum = float("inf")
+    for spring in spring_bone.get("springs", []):
+        points, radii = spring_rest_samples(spring, worlds, parents)
+        for collider_id in sorted(spring_collider_indices(spring, spring_bone)):
+            clearances = collider_signed_clearance(points, radii, colliders[collider_id], worlds)
+            minimum = min(minimum, float(clearances.min()))
+            for index in np.flatnonzero(clearances < -1e-6):
+                joint = spring["joints"][index // 2 + index % 2]
+                overlaps.append({
+                    "spring": spring.get("name", ""),
+                    "bone": document["nodes"][joint["node"]].get("name", str(joint["node"])),
+                    "end": "tail" if index % 2 else "head",
+                    "collider": collider_id,
+                    "overlap_m": float(-clearances[index]),
+                })
+    overlaps.sort(key=lambda row: row["overlap_m"], reverse=True)
     return {
-        "rest_overlap": 0.0 if not overlaps else max(item["overlap_m"] for item in overlaps),
-        "min_clearance_m": round(float(min_clearance), 5) if min_clearance < 900.0 else None,
+        "rest_overlap": overlaps[0]["overlap_m"] if overlaps else 0.0,
+        "min_clearance_m": minimum if math.isfinite(minimum) else None,
         "overlaps": overlaps[:32],
     }
 
@@ -11338,7 +12082,7 @@ def normalize_materials(objects):
 
 
 
-def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
+def normalize_vrm1_skeleton_identity(glb: GLB) -> dict:
     """Normalize all VRM 1.0 skeleton node local rotations/scales to identity [0,0,0,1] / [1,1,1].
 
     Why: Blender bones orient local +Y along head->tail, so downward SpringBone chains (hair, skirt)
@@ -11353,70 +12097,12 @@ def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
     (M_new @ IBM_new == M_old @ IBM_old), and exact world collider positions while eliminating
     runtime normalization and keeping gravityDir = [0, -1, 0] pointing strictly downward everywhere.
     """
-    import struct
-
-    raw = vrm_path.read_bytes()
-    if len(raw) < 20 or raw[:4] != b"glTF":
-        return {"normalized": False, "reason": "not_glb"}
-    version, _total_len = struct.unpack("<II", raw[4:12])
-    jlen, jtype = struct.unpack("<I4s", raw[12:20])
-    if version != 2 or jtype != b"JSON":
-        return {"normalized": False, "reason": "invalid_json_chunk"}
-    gltf = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
-    bin_off = 20 + jlen
-    if bin_off + 8 > len(raw):
-        return {"normalized": False, "reason": "missing_bin_chunk"}
-    blen, btype = struct.unpack("<I4s", raw[bin_off : bin_off + 8])
-    if btype != b"BIN\x00":
-        return {"normalized": False, "reason": "invalid_bin_chunk"}
-    bin_buf = bytearray(raw[bin_off + 8 : bin_off + 8 + blen])
-
-    nodes = gltf.get("nodes", [])
-    parent_map: dict[int, int] = {}
-    for pi, nd in enumerate(nodes):
-        for ci in nd.get("children", []):
-            parent_map[int(ci)] = pi
-
-    def _quat_to_mat3(q):
-        x, y, z, w = float(q[0]), float(q[1]), float(q[2]), float(q[3])
-        n = math.sqrt(x * x + y * y + z * z + w * w)
-        if n > 1e-12:
-            x, y, z, w = x / n, y / n, z / n, w / n
-        return np.array(
-            [
-                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-                [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-                [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
-            ],
-            dtype=np.float64,
-        )
-
-    def _node_local_mat(nd) -> np.ndarray:
-        if "matrix" in nd:
-            return np.array(nd["matrix"], dtype=np.float64).reshape(4, 4).T
-        m = np.eye(4, dtype=np.float64)
-        rot = _quat_to_mat3(nd.get("rotation", [0.0, 0.0, 0.0, 1.0]))
-        sc = np.array(nd.get("scale", [1.0, 1.0, 1.0]), dtype=np.float64)
-        m[:3, :3] = rot * sc[None, :]
-        tr = nd.get("translation", [0.0, 0.0, 0.0])
-        m[:3, 3] = [float(tr[0]), float(tr[1]), float(tr[2])]
-        return m
-
-    world_old: dict[int, np.ndarray] = {}
-
-    def _get_world_old(idx: int) -> np.ndarray:
-        if idx in world_old:
-            return world_old[idx]
-        lm = _node_local_mat(nodes[idx])
-        if idx in parent_map:
-            wm = _get_world_old(parent_map[idx]) @ lm
-        else:
-            wm = lm
-        world_old[idx] = wm
-        return wm
-
-    for ni in range(len(nodes)):
-        _get_world_old(ni)
+    if glb.bin_payload is None:
+        raise ValueError("Stage 2 VRM requires embedded BIN data")
+    gltf = glb.document
+    bin_buf = bytearray(glb.bin_payload)
+    nodes = gltf["nodes"]
+    world_old, parent_map = node_world_matrices(gltf)
 
     # Collect skeleton nodes (joints, humanBones, springBone joints/colliders, and their ancestors)
     skel_nodes: set[int] = set()
@@ -11450,7 +12136,11 @@ def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
     # Safety: exclude any node with mesh/camera or nodes that have a non-skeleton mesh descendant
     excluded: set[int] = set()
     for ni, nd in enumerate(nodes):
-        if "mesh" in nd or "camera" in nd or nd.get("extensions"):
+        # VRM rotation constraints transfer local rotation deltas between
+        # normalized skeleton nodes. They do not pin a coordinate frame or
+        # exclude the ancestry of a constrained bone from normalization.
+        other_extensions = nd.get("extensions", {}).keys() - {"VRMC_node_constraint"}
+        if "mesh" in nd or "camera" in nd or other_extensions:
             cur = ni
             while cur is not None:
                 excluded.add(cur)
@@ -11460,82 +12150,74 @@ def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
     if not norm_nodes:
         return {"normalized": False, "reason": "no_skeleton_nodes"}
 
-    # Build new world matrices (pure translation at exact original world position)
-    world_new: dict[int, np.ndarray] = {}
-    for ni in range(len(nodes)):
-        if ni in norm_set:
-            wm = np.eye(4, dtype=np.float64)
-            wm[:3, 3] = world_old[ni][:3, 3]
-            world_new[ni] = wm
-        else:
-            world_new[ni] = world_old[ni]
-
-    # Rewrite local TRS on all normalized nodes
+    # Clearing a local basis leaves the basis of a retained ancestor intact.
+    # Use that actual new basis for local translations and collider offsets.
+    basis_nodes = [{"children": node.get("children", [])} if i in norm_set else node
+                   for i, node in enumerate(nodes)]
+    new_bases, _ = node_world_matrices({"nodes": basis_nodes})
     for ni in norm_nodes:
-        nd = nodes[ni]
-        nd.pop("matrix", None)
-        p_world = world_new[ni][:3, 3]
-        pi = parent_map.get(ni)
-        if pi is not None:
-            if pi in norm_set:
-                t_local = p_world - world_new[pi][:3, 3]
-            else:
-                inv_p = np.linalg.inv(world_old[pi])
-                t_local = (inv_p @ np.array([p_world[0], p_world[1], p_world[2], 1.0]))[:3]
-        else:
+        node = nodes[ni]
+        p_world = world_old[ni, :3, 3]
+        parent = parent_map.get(ni)
+        if parent is None:
             t_local = p_world
-        if float(np.linalg.norm(t_local)) > 1e-9 or "translation" in nd:
-            nd["translation"] = [float(t_local[0]), float(t_local[1]), float(t_local[2])]
-        nd["rotation"] = [0.0, 0.0, 0.0, 1.0]
-        nd.pop("scale", None)
+        else:
+            parent_world = new_bases[parent].copy()
+            parent_world[:3, 3] = world_old[parent, :3, 3]
+            t_local = world_to_local(parent_world, p_world)
+        node.pop("matrix", None)
+        node["translation"] = t_local.tolist()
+        node["rotation"] = [0.0, 0.0, 0.0, 1.0]
+        node.pop("scale", None)
+    world_new, _ = node_world_matrices(gltf)
 
     # Update inverseBindMatrices for all skins so M_world_new @ IBM_new == M_world_old @ IBM_old
     accessors = gltf.get("accessors", [])
     bviews = gltf.get("bufferViews", [])
     ibm_updated = 0
     max_bind_err = 0.0
-    for sk in gltf.get("skins", []):
-        ibm_idx = sk.get("inverseBindMatrices")
+    updated_accessors = {}
+    for skin in gltf.get("skins", []):
+        ibm_idx = skin.get("inverseBindMatrices")
         if ibm_idx is None:
             continue
-        acc = accessors[int(ibm_idx)]
-        bv = bviews[int(acc["bufferView"])]
-        base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
-        stride = int(bv.get("byteStride", 64)) or 64
-        joints = sk.get("joints", [])
+        joints = tuple(skin["joints"])
+        if ibm_idx in updated_accessors:
+            if updated_accessors[ibm_idx] != joints:
+                raise ValueError(f"inverseBindMatrices accessor {ibm_idx} is shared across different joint lists")
+            continue
+        updated_accessors[ibm_idx] = joints
+        acc = accessors[require_index(ibm_idx, len(accessors), "inverseBindMatrices")]
+        if acc["type"] != "MAT4" or acc["componentType"] != 5126:
+            raise ValueError(f"inverseBindMatrices accessor {ibm_idx} must contain float MAT4 values")
+        matrices = read_accessor(glb, ibm_idx)
+        if len(matrices) < len(joints):
+            raise ValueError(f"inverseBindMatrices accessor {ibm_idx} has too few matrices")
+        view = bviews[acc["bufferView"]]
+        base_off = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        stride = view.get("byteStride", 64)
         for k, ji in enumerate(joints):
-            ji = int(ji)
             if ji not in norm_set:
                 continue
+            product = world_old[ji] @ matrices[k].astype(np.float64)
+            new_m = np.linalg.solve(world_new[ji], product).astype("<f4")
+            max_bind_err = max(max_bind_err, float(np.max(np.abs(world_new[ji] @ new_m - product))))
             off = base_off + k * stride
-            raw_m = np.frombuffer(bin_buf, dtype="<f4", count=16, offset=off).reshape(4, 4).T.astype(np.float64)
-            # M_world_new @ IBM_new = M_world_old @ IBM_old  =>  IBM_new = inv(M_world_new) @ M_world_old @ IBM_old
-            inv_new = np.eye(4, dtype=np.float64)
-            inv_new[:3, 3] = -world_new[ji][:3, 3]
-            new_m = inv_new @ (world_old[ji] @ raw_m)
-            err = float(np.max(np.abs((world_new[ji] @ new_m) - (world_old[ji] @ raw_m))))
-            if err > max_bind_err:
-                max_bind_err = err
-            bin_buf[off : off + 64] = new_m.T.astype("<f4").tobytes()
+            bin_buf[off:off + 64] = new_m.tobytes(order="F")
             ibm_updated += 1
 
-    # Rotate collider offsets/tails from old bone local frame into world-aligned identity frame
+    # Preserve the world-space endpoints after changing the local axes.
     colliders_updated = 0
-    for col in sb_ext.get("colliders", []):
-        ni = int(col["node"])
+    for collider in sb_ext.get("colliders", []):
+        ni = collider["node"]
         if ni not in norm_set:
             continue
-        lin = world_old[ni][:3, :3]
-        sh = col.get("shape", {})
-        for kind in ("sphere", "capsule"):
-            if kind in sh and isinstance(sh[kind], dict):
-                if "offset" in sh[kind]:
-                    v = lin @ np.array(sh[kind]["offset"], dtype=np.float64)
-                    sh[kind]["offset"] = [float(v[0]), float(v[1]), float(v[2])]
-                if "tail" in sh[kind]:
-                    v = lin @ np.array(sh[kind]["tail"], dtype=np.float64)
-                    sh[kind]["tail"] = [float(v[0]), float(v[1]), float(v[2])]
-                colliders_updated += 1
+        kind, geometry = next(iter(collider["shape"].items()))
+        fields = ("offset", "tail") if kind == "capsule" else ("offset",)
+        for field in fields:
+            point = transform_points(world_old[ni], geometry.get(field, (0.0, 0.0, 0.0)))
+            geometry[field] = world_to_local(world_new[ni], point).tolist()
+        colliders_updated += 1
 
     # Rotate lookAt offsetFromHeadBone if present
     look_at = vrm_ext.get("lookAt")
@@ -11543,25 +12225,10 @@ def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
     if isinstance(look_at, dict) and "offsetFromHeadBone" in look_at and isinstance(head_hb, dict) and "node" in head_hb:
         hi = int(head_hb["node"])
         if hi in norm_set:
-            v = world_old[hi][:3, :3] @ np.array(look_at["offsetFromHeadBone"], dtype=np.float64)
-            look_at["offsetFromHeadBone"] = [float(v[0]), float(v[1]), float(v[2])]
+            point = transform_points(world_old[hi], look_at["offsetFromHeadBone"])
+            look_at["offsetFromHeadBone"] = world_to_local(world_new[hi], point).tolist()
 
-    # Re-pack GLB with proper 4-byte alignment
-    json_bytes = json.dumps(gltf, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    jpad = (-len(json_bytes)) % 4
-    if jpad:
-        json_bytes += b" " * jpad
-    bpad = (-len(bin_buf)) % 4
-    if bpad:
-        bin_buf.extend(b"\x00" * bpad)
-    total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_buf)
-    out = bytearray()
-    out.extend(struct.pack("<4sII", b"glTF", 2, total_len))
-    out.extend(struct.pack("<I4s", len(json_bytes), b"JSON"))
-    out.extend(json_bytes)
-    out.extend(struct.pack("<I4s", len(bin_buf), b"BIN\x00"))
-    out.extend(bin_buf)
-    vrm_path.write_bytes(bytes(out))
+    glb.bin_payload = bytes(bin_buf)
 
     return {
         "normalized": True,
@@ -11572,6 +12239,38 @@ def normalize_vrm1_skeleton_identity(vrm_path: Path) -> dict:
     }
 
 
+def apply_export_lookdev(glb: GLB, staged_vrm: Path, cel_options, leg_options, report: dict) -> GLB:
+    """Apply optional lookdev to a normalized export without publishing an intermediate."""
+    scripts = Path(SCRIPT_DIR)
+    image_config = scripts.parent / "config" / "env.json"
+    has_pillow = find_spec("PIL") is not None
+    if cel_options is not None:
+        if cel_options["thin_wall_outline"] == "auto" and not has_pillow:
+            write_glb(staged_vrm, glb)
+            args = ["--in-vrm", str(staged_vrm), "--out-vrm", str(staged_vrm),
+                    "--outline-scale", str(cel_options["outline_scale"]), "--thin-wall-outline", "auto"]
+            for flag, key in (("--thin-wall-material", "thin_wall_materials"), ("--authored-material", "authored_materials")):
+                args.extend(f"{flag}={name}" for name in cel_options[key])
+            report["cel_shader"] = underskirt_leg_textures.run_with_image_python(
+                image_config, scripts / "apply_cel_shader.py", args)
+            glb = read_glb(staged_vrm)
+        else:
+            report["cel_shader"] = apply_cel_shader.apply_cel(glb, **cel_options)
+    if leg_options is not None:
+        if has_pillow or leg_options.get("expect_bare_skin") is False:
+            report["clean_underskirt_legs"] = underskirt_leg_textures.clean_underskirt_leg_textures(glb, leg_options)
+        else:
+            write_glb(staged_vrm, glb)
+            args = ["--in-vrm", str(staged_vrm), "--out-vrm", str(staged_vrm), "--options-json", json.dumps(leg_options)]
+            report["clean_underskirt_legs"] = underskirt_leg_textures.run_with_image_python(
+                image_config, scripts / "underskirt_leg_textures.py", args)
+            if report["clean_underskirt_legs"]["passed"]:
+                glb = read_glb(staged_vrm)
+        if not report["clean_underskirt_legs"]["passed"]:
+            raise ValueError("under-skirt texture repair failed its post-edit audit")
+    return glb
+
+
 def main():
     t0 = time.perf_counter()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -11579,6 +12278,17 @@ def main():
     parser.add_argument("--workdir", type=Path, required=True)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:])
     spec = read_json(args.spec)
+    leg_options = underskirt_leg_textures.cleanup_from_spec(spec)
+    cel_options = apply_cel_shader.cel_options(spec.get("lookdev", {}).get("cel_shader"))
+    skirt_cfg = (spec.get("physics_spec") or {}).get("skirt", {})
+    skirt_physics_enabled = skirt_cfg.get("enabled", True)
+    if type(skirt_physics_enabled) is not bool:
+        raise ValueError("physics_spec.skirt.enabled must be boolean")
+    requested_skirt_profile = skirt_cfg.get("physics_profile", "auto")
+    if requested_skirt_profile not in {"auto", "legacy", skirt_physics.PROFILE}:
+        raise ValueError(f"physics_spec.skirt.physics_profile is invalid: {requested_skirt_profile!r}")
+    if requested_skirt_profile == skirt_physics.PROFILE and not skirt_physics_enabled:
+        raise ValueError("physics_spec.skirt.enabled must be true for long_v5")
     workdir = args.workdir.resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     base_vrm = Path(spec.get("base_vrm") or workdir / f"{spec['slug']}_base.vrm").resolve()
@@ -11616,6 +12326,8 @@ def main():
     # Build weight source BEFORE occluding/deleting deep base faces so outfit transfer uses full VRoid surface!
     src_weight_cache = build_body_weight_source(body, armature, names)
     module_objects: dict[str, list] = {}
+    skirt_surfaces = {}
+    build_skirt_chains = False
     module_reports = {"chibi_reproportion": chibi_report}
     log(f"base ready in {time.perf_counter() - t0:.1f}s")
 
@@ -11627,6 +12339,10 @@ def main():
         name = module["name"]
         fit = dict(module.get("fit_overrides", {}))
         fit.update(spec.get("fit_overrides", {}).get(name, {}))
+        weight_cfg = dict(module.get("weight_tuning") or {})
+        weight_cfg.update(fit.get("weight_tuning") or {})
+        garment_type = outfit_garment_type(module, weight_cfg) if name == "outfit_body" else None
+        detect_closed_skirt = skirt_physics_enabled and garment_type in {"auto", "skirt"}
 
         path = resolve_module_asset(module, workdir)
         if not path:
@@ -11647,7 +12363,10 @@ def main():
         if name == "outfit_body":
             face_obj = next((o for o in base_meshes if "face" in o.name.lower()), None)
             fit_stats = fit_outfit_body(obj, body, armature, names, module, fit)
-            bridge_stats = cut_interleg_bridges(obj, armature, names, module)
+            if garment_type == "skirt" and not skirt_physics_enabled:
+                bridge_stats = {"cut_faces": 0, "reason": "static_skirt"}
+            else:
+                bridge_stats = cut_interleg_bridges(obj, armature, names, module, detect_closed_skirt=detect_closed_skirt)
             glove_stats = apply_gloved_hands(body, obj, armature, names, spec.get("fit_overrides", {}), workdir=workdir)
             strip_stats = strip_generated_skin(obj, body, armature, names, module)
             if not bool(spec.get("fit_overrides", {}).get("hide_base_head", False)):
@@ -11661,7 +12380,7 @@ def main():
             strip_stats["gloved_hands"] = glove_stats
             # Subdivide overly long vertical skirt edges (>4.4 cm) before weight transfer so pleated Victorian skirts
             # bend smoothly with zero weight-cliff edges (eliminates half_l1_jump > 0.50 across 11+ cm edges!)
-            if bool(module.get("subdivide_long_skirt_edges", True)) and bool((spec.get("physics_spec") or {}).get("skirt", {}).get("enabled", False)):
+            if detect_closed_skirt and bool(module.get("subdivide_long_skirt_edges", True)) and skirt_cfg.get("enabled", False):
                 max_edge_m = float(module.get("skirt_max_edge_m", 0.044))
                 bm_sk = bmesh.new()
                 bm_sk.from_mesh(obj.data)
@@ -11789,11 +12508,28 @@ def main():
                 else ("wings" if name == "wings" else ("tail" if name == "tail" else "auto"))
             ),
         )
-        weight_cfg = dict(module.get("weight_tuning") or {})
-        weight_cfg.update(fit.get("weight_tuning") or {})
         if name == "outfit_body" and bool((spec.get("physics_spec") or {}).get("sleeve_drape", {}).get("furisode_mode", False)):
             weight_cfg.setdefault("furisode_mode", True)
-        weight_stats = transfer_weights(obj, body, armature, names, domain, src_weight_cache, weight_cfg=weight_cfg)
+        skirt_surface = None
+        if detect_closed_skirt:
+            skirt_surface = prepare_skirt_surfaces(obj, armature, names, skirt_cfg)
+            if skirt_surface is not None:
+                skirt_surfaces[obj.name] = skirt_surface
+                evidence = {k: v for k, v in skirt_surface.items() if k not in {"anatomical", "cloth", "chart_centers"}}
+                evidence.update(anatomical_vertices=int(skirt_surface["anatomical"].sum()),
+                                cloth_vertices=int(skirt_surface["cloth"].sum()))
+                strip_stats["skirt_surface"] = evidence
+                log("skirt surface", evidence)
+                outfit_pts_cache = world_coords_np(obj)
+        if name == "outfit_body":
+            if garment_type == "auto":
+                garment_type = "skirt" if skirt_surface is not None else "fitted"
+            elif garment_type == "skirt" and not skirt_physics_enabled:
+                garment_type = "static_skirt"
+            build_skirt_chains = garment_type == "skirt"
+            strip_stats["garment_type"] = garment_type
+        weight_stats = transfer_weights(obj, body, armature, names, domain, src_weight_cache, weight_cfg=weight_cfg,
+                                        skirt_surface=skirt_surface, garment_type=garment_type)
         m_lo, m_hi = bounds([obj])
         module_reports[name] = {
             "status": "imported",
@@ -11922,19 +12658,31 @@ def main():
         occlude_full_torso=bool(fit_ovr.get("occlude_full_torso", False)),
         midriff_exposed=outfit_cfg_occ.get("midriff_exposed", fit_ovr.get("midriff_exposed", False)),
         preserve_hidden_base=bool(fit_ovr.get("preserve_hidden_base", True)),
+        skirt_leg_cuffs={side: z for layout in skirt_surfaces.values() for side, z in layout["fallback_cuffs"].items()},
     )
 
     # Optional standalone hairclip physics separation (before secondary chains so SEC_Hairclip scopes cleanly!)
     module_reports["hairclip_split"] = split_hairclip_physics_part(module_objects, armature, names, spec)
 
     # Secondary chains & region-scoped Gaussian Soft-Top-4 weights
-    chains = make_secondary_chains(armature, names, module_objects, spec)
+    chains = make_secondary_chains(armature, names, module_objects, spec, skirt_surfaces,
+                                   build_skirt_chains=build_skirt_chains)
+    skirt_chains = [chain for chain in chains if chain["label"].startswith("Skirt_")]
+    measured_long = bool(skirt_surfaces and any(chain["scope_meta"]["is_long_skirt"] for chain in skirt_chains))
+    long_skirt_v5 = requested_skirt_profile == skirt_physics.PROFILE or (
+        requested_skirt_profile == "auto" and skirt_cfg.get("allow_long_skirt", True) and measured_long
+    )
+    if long_skirt_v5 and not skirt_chains:
+        raise ValueError("long_v5 requires a skirt route with generated SEC_Skirt chains")
+    skirt_margin = nonnegative_number(skirt_cfg.get("min_rest_clearance_m", skirt_physics.DEFAULT_MARGIN),
+                                      "physics_spec.skirt.min_rest_clearance_m")
     secondary_vertices = add_scoped_secondary_weights(
         module_objects,
         armature,
         chains,
         names,
         float(spec.get("physics_spec", {}).get("weight_blend", 0.82)),
+        skirt_surfaces,
     )
     sec_smooth_iters = int(spec.get("physics_spec", {}).get("post_smooth_iters", 6))
     hair_smooth_iters = spec.get("physics_spec", {}).get("hair_post_smooth_iters")
@@ -11945,7 +12693,10 @@ def main():
             iters=sec_smooth_iters,
             hair_iters=int(hair_smooth_iters) if hair_smooth_iters is not None else min(sec_smooth_iters, 5),
             head_z_ref=float(head_p.z),
+            skirt_surfaces=skirt_surfaces,
         )
+
+    secondary_vertices += skin_measured_skirts(module_objects, chains, names, armature, skirt_surfaces)
 
     # VRM 1.0 SpringBones & Anatomical Colliders
     physics = spec.get("physics_spec", {})
@@ -12332,9 +13083,16 @@ def main():
         elif label.startswith("Wing"):
             physics_cfg = dict(physics.get("wings", {}))
             groups = [collider_groups[g] for g in ("Chest",) if g in collider_groups]
-        elif label.startswith("Skirt"):
-            physics_cfg = dict(physics.get("skirt", {}))
+        elif label.startswith("Skirt_"):
+            physics_cfg = dict(skirt_cfg)
             physics_cfg.setdefault("hit_radius", 0.024)
+            if chain_item["scope_meta"].get("thigh_driven"):
+                # Driven cloth follows the limb before the spring step. Keep
+                # enough return force to stop gravity folding it through the
+                # knee when the skirt is rotated nearly horizontal.
+                physics_cfg["stiffness"] = max(0.63, float(physics_cfg.get("stiffness", 0.55)))
+                physics_cfg["stiffness_tip"] = max(0.56, float(physics_cfg.get("stiffness_tip", 0.45)))
+                physics_cfg["gravity_power"] = min(0.09, float(physics_cfg.get("gravity_power", 0.09)))
             # Soft cloth A-line skirt binds UpperThighs + LowerThighs (knee) + LowerLeg (+ compact Hips if root-clear)
             groups = [collider_groups[g] for g in ("UpperThighs", "LowerThighs", "LowerLeg", "Hips") if g in collider_groups]
         elif label.startswith("Bow"):
@@ -12444,10 +13202,14 @@ def main():
                 groups = [collider_groups["Chest"], *groups]
 
         physics_cfg.setdefault("gravity_dir", physics.get("gravity_dir", [0.0, 0.0, -1.0]))
-        groups = filter_safe_motion_path_groups(armature, names, chain_item, groups, hit_r, standing_arm_deg=68.0)
-        groups = clear_collider_groups(armature, chain_item, groups, hit_r, min_clearance_m=float(physics_cfg.get("min_rest_clearance_m", 0.005)))
-        if not groups:
-            groups = [collider_groups["Stage2 far-field clearance"]]
+        if long_skirt_v5 and label.startswith("Skirt_"):
+            # The long-skirt solver supplies one shared group after all chains exist.
+            groups = []
+        else:
+            groups = filter_safe_motion_path_groups(armature, names, chain_item, groups, hit_r, standing_arm_deg=68.0)
+            groups = clear_collider_groups(armature, chain_item, groups, hit_r, min_clearance_m=float(physics_cfg.get("min_rest_clearance_m", 0.005)))
+            if not groups:
+                groups = [collider_groups["Stage2 far-field clearance"]]
         spring_info = add_spring(armature, f"SEC_{label}", chain_item, groups, physics_cfg)
         spring_reports.append(spring_info)
 
@@ -12524,7 +13286,11 @@ def main():
     material_count = normalize_materials(norm_targets)
     grade_report = grade_material_images([o for objs in module_objects.values() for o in objs], spec.get("material_grade", {}))
     expr_report = apply_vrm_expressions_and_lookat(armature, base_meshes, spec)
-    overlap = spring_overlap_report(armature)
+    if long_skirt_v5:
+        author_long_skirt_physics(armature, names, margin=skirt_margin)
+        for entry in spring_reports:
+            if entry["name"].startswith("SEC_Skirt_"):
+                entry["collider_groups"] = [skirt_physics.COLLIDER_GROUP]
 
     try:
         armature.data.vrm_addon_extension.vrm1.meta.vrm_name = spec.get("title", spec["slug"])
@@ -12539,13 +13305,51 @@ def main():
     bpy.ops.object.select_all(action="DESELECT")
     bpy.context.view_layer.objects.active = armature
     armature.select_set(True)
-    export_result = bpy.ops.export_scene.vrm(filepath=str(vrm_path), armature_object_name=armature.name, ignore_warning=True)
-    skel_norm_report = normalize_vrm1_skeleton_identity(vrm_path) if (export_result and "FINISHED" in export_result) else {"normalized": False}
+    # Export to an isolated file so a failed optional pass cannot publish a partial result.
+    with NamedTemporaryFile(dir=workdir, prefix=".stage2-export-", suffix=".vrm", delete=False) as stream:
+        staged_vrm = Path(stream.name)
+    export_result = {"CANCELLED"}
+    exported = False
+    skel_norm_report = {"normalized": False}
+    overlap = {"rest_overlap": None, "min_clearance_m": None, "overlaps": []}
+    active_skirt_profile = "legacy" if skirt_chains else "disabled"
+    if long_skirt_v5:
+        active_skirt_profile = skirt_physics.PROFILE
+    skirt_physics_report = {"profile": active_skirt_profile, "passed": False}
+    lookdev_report = {"cel_shader": {"status": "disabled" if cel_options is None else "pending"},
+                      "clean_underskirt_legs": {"status": "disabled" if leg_options is None else "pending"}}
+    vrm_sha256 = None
+    export_error = None
+    try:
+        export_result = bpy.ops.export_scene.vrm(filepath=str(staged_vrm), armature_object_name=armature.name, ignore_warning=True)
+        exported = "FINISHED" in export_result
+        if exported:
+            glb = read_glb(staged_vrm)
+            skel_norm_report = normalize_vrm1_skeleton_identity(glb)
+            if not skel_norm_report["normalized"]:
+                raise ValueError(f"VRM skeleton normalization failed: {skel_norm_report}")
+            overlap = spring_overlap_report(glb.document)
+            if long_skirt_v5:
+                skirt_physics_report = skirt_physics.inspect_long_skirt(glb.document, margin=skirt_margin)
+            else:
+                skirt_physics_report["passed"] = overlap["rest_overlap"] <= 1e-6
+            if overlap["rest_overlap"] > 1e-6 or not skirt_physics_report["passed"]:
+                raise ValueError("serialized spring clearance or long-skirt profile failed validation")
+            glb = apply_export_lookdev(glb, staged_vrm, cel_options, leg_options, lookdev_report)
+            write_glb(staged_vrm, glb)
+            with staged_vrm.open("rb") as stream:
+                candidate_hash = file_digest(stream, "sha256").hexdigest()
+            staged_vrm.replace(vrm_path)
+            vrm_sha256 = candidate_hash
+    except (OSError, ValueError, KeyError, ImportError, np.linalg.LinAlgError) as exc:
+        export_error = str(exc)
+    finally:
+        staged_vrm.unlink(missing_ok=True)
     log(f"VRM1_SKELETON_NORMALIZE: {skel_norm_report}")
     elapsed = round(time.perf_counter() - t0, 2)
 
     report = {
-        "passed": bool(export_result and "FINISHED" in export_result and overlap["rest_overlap"] <= 1e-6),
+        "passed": vrm_sha256 is not None,
         "floor_not_visual_approval": True,
         "duration_seconds": elapsed,
         "base_vrm": str(base_vrm),
@@ -12568,13 +13372,19 @@ def main():
         "skeleton_normalization": skel_norm_report,
         "export_result": str(export_result),
     }
+    report["skirt_physics"] = skirt_physics_report
+    report["lookdev"] = lookdev_report
+    report["vrm_sha256"] = vrm_sha256
+    if export_error is not None:
+        report["export_validation_error"] = export_error
     (workdir / "stage2_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=True, default=lambda o: o.item() if hasattr(o, "item") else str(o)) + "\n",
         encoding="utf-8",
     )
     log(f"STAGE2_DONE in {elapsed}s passed={report['passed']} springs={report['springs']} colliders={report['colliders']} resized_imgs={resized_imgs}")
     if not report["passed"]:
-        raise RuntimeError("Stage 2 fit/rig/export failed structural checks")
+        detail = export_error or {"overlap": overlap, "skirt_physics": skirt_physics_report}
+        raise RuntimeError(f"Stage 2 fit/rig/export failed structural checks: {detail}")
 
 
 if __name__ == "__main__":

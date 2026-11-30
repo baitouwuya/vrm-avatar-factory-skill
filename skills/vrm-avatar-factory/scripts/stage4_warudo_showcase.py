@@ -111,8 +111,52 @@ DEFAULT_EXPRESSIONS: dict[str, dict] = {
 }
 
 
-def load_catalog() -> dict:
-    return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+def load_catalog(path: Path = CATALOG_PATH) -> dict:
+    return read_json(path)
+
+
+def warudo_root(path: Path) -> Path:
+    return path.parent if path.is_file() or path.suffix.lower() == ".exe" else path
+
+
+def streaming_assets(root: Path) -> Path:
+    return root / "Warudo_Data" / "StreamingAssets"
+
+
+def install_warudo_scene(
+    root: Path, vrm_source: Path, vrm_filename: str, scene_name: str, scene_text: str,
+) -> Path:
+    """Install the avatar and the bundled runtime before publishing the scene for auto-load."""
+    for name in (vrm_filename, scene_name):
+        if not name or name in (".", "..") or any(c in name for c in '/\\:*?"<>|'):
+            raise ValueError(f"Unsafe Warudo asset name: {name!r}")
+    data = streaming_assets(root)
+    characters, scenes = data / "Characters", data / "Scenes"
+    for folder in (characters, scenes):
+        if not folder.is_dir():
+            raise NotADirectoryError(folder)
+    if not SAFE_POSE_SRC.is_file():
+        raise FileNotFoundError(SAFE_POSE_SRC)
+    character = characters / vrm_filename
+    if not character.is_file() or not character.samefile(vrm_source):
+        shutil.copy2(vrm_source, character)
+    playground = data / "Playground"
+    playground.mkdir(exist_ok=True)
+    shutil.copy2(SAFE_POSE_SRC, playground / SAFE_POSE_SRC.name)
+    scene = scenes / f"{scene_name}.json"
+    scene.write_text(scene_text, encoding="utf-8")
+    os.utime(scene, None)
+    return scene
+
+
+def launch_warudo(root: Path, size: tuple[int, int] = (1920, 1080)) -> subprocess.Popen:
+    """Start the player and return the process handle owned by this capture."""
+    width, height = size
+    return subprocess.Popen(
+        [str(root / "Warudo.exe"), "-screen-fullscreen", "0",
+         "-screen-width", str(width), "-screen-height", str(height)],
+        cwd=str(root), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
 
 
 def wire(obj) -> str:
@@ -241,6 +285,50 @@ def build_warudo_expressions(
     return items
 
 
+def make_scene_asset(types: dict, defaults: dict, slug: str, group: str, name: str, values: dict) -> dict:
+    item = copy.deepcopy(defaults[types[group]["typeId"]])
+    fields = {
+        k: {**(item["dataInputs"] or {}).get(k, p), "value": p["value"]}
+        for k, p in make_ports(types, group, values).items()
+    }
+    item.update(id=ident(slug, name), name=name, active=True, dataInputs=fields)
+    return item
+
+
+def make_showcase_character(
+    cat: dict, defaults: dict, slug: str, vrm_filename: str, camera: dict,
+    expr_defs: dict, target_mesh: str, look_at: bool,
+) -> dict:
+    types = cat["types"]
+    return make_scene_asset(
+        types, defaults, slug, "CharacterAsset", f"Avatar | {slug}",
+        dict(
+            Source=f"character://data/Characters/{vrm_filename}",
+            DefaultIdleAnimation=cat["animations"][IDLE]["uri"],
+            TrackingEnabled=False,
+            UseVrm10Instances=True,
+            OverlappingAnimations=[],
+            SwayingEnabled=False,
+            BreathingEnabled=False,
+            LookAtEnabled=look_at,
+            LookAtTarget={"id": camera["id"], "name": camera["name"]} if look_at else None,
+            LookAtWeight=1.0 if look_at else 0.0,
+            LookAtEyesWeight=0.55,
+            LookAtHeadWeight=0.30,
+            LookAtBodyWeight=0.04,
+            LookAtClampEyesWeight=0.90,
+            LookAtClampHeadWeight=0.60,
+            LookAtClampBodyWeight=0.65,
+            Expressions=build_warudo_expressions(types, slug, expr_defs, target_mesh=target_mesh),
+        ),
+    )
+
+
+def load_scene_template(root: Path) -> tuple[dict, dict]:
+    scene = read_json(streaming_assets(root) / "Scenes" / "DefaultScene.json")
+    return scene, {asset["typeId"]: asset for asset in scene["assets"]}
+
+
 def build_showcase_scene(
     cat: dict,
     warudo_root: Path,
@@ -252,31 +340,11 @@ def build_showcase_scene(
     skirt_core_ratio: float = 0.55,
     spec_data: dict | None = None,
 ) -> dict:
-    types = copy.deepcopy(cat["types"])
-    types["FactorySafePoseRuntime"] = {
-        "typeId": SAFE_POSE_NODE_ID,
-        "inputs": {
-            "Character": types["CharacterAsset"]["type"],
-            "ArmPadding": "System.Single",
-            "SkirtCoreRatio": "System.Single",
-        },
-        "flowInputs": ["Enter"],
-    }
-    data = warudo_root / "Warudo_Data" / "StreamingAssets"
-    scene = read_json(data / "Scenes" / "DefaultScene.json")
-    defaults = {a["typeId"]: a for a in scene["assets"]}
-
-    def anim_uri(clip: str) -> str:
-        return cat["animations"][clip]["uri"]
+    types = cat["types"]
+    scene, defaults = load_scene_template(warudo_root)
 
     def asset(group: str, name: str, values: dict) -> dict:
-        item = copy.deepcopy(defaults[types[group]["typeId"]])
-        fields = {
-            k: {**(item["dataInputs"] or {}).get(k, p), "value": p["value"]}
-            for k, p in make_ports(types, group, values).items()
-        }
-        item.update(id=ident(slug, name), name=name, active=True, dataInputs=fields)
-        return item
+        return make_scene_asset(types, defaults, slug, group, name, values)
 
     # Dual Spout cameras: Medium (left hero bust/upper-body/ears/wings — eye-flattering height so LookAt stays crisp & level!)
     # + Full Body (right full turnaround & skirt/legs)
@@ -319,31 +387,8 @@ def build_showcase_scene(
     if use_expressions:
         spec_exprs = (spec_data.get("vrm_expressions") or {}).get("custom") or {}
         expr_defs = copy.deepcopy(spec_exprs) if spec_exprs else copy.deepcopy(DEFAULT_EXPRESSIONS)
-    warudo_expressions = build_warudo_expressions(types, slug, expr_defs, target_mesh="Face") if expr_defs else []
-    medium_cam_ref = {"id": cameras[0]["id"], "name": cameras[0]["name"]}
-
-    character = asset(
-        "CharacterAsset",
-        f"Avatar | {slug}",
-        dict(
-            Source=f"character://data/Characters/{vrm_filename}",
-            DefaultIdleAnimation=anim_uri(IDLE),
-            TrackingEnabled=False,
-            UseVrm10Instances=True,
-            OverlappingAnimations=[],
-            SwayingEnabled=False,
-            BreathingEnabled=False,
-            LookAtEnabled=use_expressions,
-            LookAtTarget=medium_cam_ref if use_expressions else None,
-            LookAtWeight=1.0 if use_expressions else 0.0,
-            LookAtEyesWeight=0.55,
-            LookAtHeadWeight=0.30,
-            LookAtBodyWeight=0.04,
-            LookAtClampEyesWeight=0.90,
-            LookAtClampHeadWeight=0.60,
-            LookAtClampBodyWeight=0.65,
-            Expressions=warudo_expressions,
-        ),
+    character = make_showcase_character(
+        cat, defaults, slug, vrm_filename, cameras[0], expr_defs, "Face", use_expressions,
     )
 
     lights = [
@@ -382,6 +427,42 @@ def build_showcase_scene(
             EnvironmentReflectionsIntensity=0.55,
         ),
     )
+
+    graph = build_showcase_graph(
+        cat, slug, character, BEATS, EXPRESSION_CUES, expr_defs,
+        arm_padding=arm_padding, skirt_core_ratio=skirt_core_ratio,
+    )
+    scene.update(
+        name=scene_name,
+        selectedAssetId=cameras[0]["id"],
+        selectedGraphId=graph["id"],
+        assets=[*cameras, environment, *lights, character],
+        graphs=[graph],
+        assetHierarchy=None,
+        graphHierarchy=None,
+    )
+    return scene
+
+
+
+def build_showcase_graph(
+    cat: dict, slug: str, character: dict, beats: tuple, expression_cues: tuple, expr_defs: dict,
+    *, arm_padding: float, skirt_core_ratio: float = 0.55,
+) -> dict:
+    """Use the same Warudo cue nodes for both recorders with explicitly supplied timelines."""
+    types = copy.deepcopy(cat["types"])
+    types["FactorySafePoseRuntime"] = {
+        "typeId": SAFE_POSE_NODE_ID,
+        "inputs": {
+            "Character": types["CharacterAsset"]["type"],
+            "ArmPadding": "System.Single",
+            "SkirtCoreRatio": "System.Single",
+        },
+        "flowInputs": ["Enter"],
+    }
+
+    def anim_uri(clip: str) -> str:
+        return cat["animations"][clip]["uri"]
 
     # Build WebSocket cue graph
     nodes, flows, data_conns = {}, [], []
@@ -468,7 +549,7 @@ def build_showcase_scene(
         ],
     )
     chain("factory.reset", [*expr_switch_steps(None), turn_step(0, 0), idle_step(IDLE)])
-    for _, action, _, clip, yaw, expr_name in BEATS:
+    for _, action, _, clip, yaw, expr_name in beats:
         steps: list[tuple[str, dict]] = []
         steps.extend(expr_switch_steps(expr_name))
         if yaw is not None:
@@ -496,7 +577,7 @@ def build_showcase_scene(
         chain(f"factory.{action}", steps)
 
     # Dedicated mid-dance expression accent cues (e.g. playful mid-dance Wink -> Cheerful)
-    for _, expr_action, expr_name in EXPRESSION_CUES:
+    for _, expr_action, expr_name in expression_cues:
         ex_steps = expr_switch_steps(expr_name)
         if ex_steps:
             chain(f"factory.{expr_action}", ex_steps)
@@ -523,18 +604,7 @@ def build_showcase_scene(
         "flowConnections": flows,
         "properties": None,
     }
-
-    scene.update(
-        name=scene_name,
-        selectedAssetId=cameras[0]["id"],
-        selectedGraphId=graph["id"],
-        assets=[*cameras, environment, *lights, character],
-        graphs=[graph],
-        assetHierarchy=None,
-        graphHierarchy=None,
-    )
-    return scene
-
+    return graph
 
 def open_scene_api(cat: dict, scene_name: str, timeout: float = 60.0) -> dict:
     cfg = cat["runtime"]["sceneApi"]
@@ -891,7 +961,8 @@ def extract_review_sheets(mp4_path: Path, review_dir: Path, ffmpeg_exe: str) -> 
     return {"contact_sheet": str(contact_path), "physics_strip": str(strip_path)}
 
 
-def close_warudo_cleanly(proc) -> None:
+def close_owned_warudo(proc: subprocess.Popen | None) -> None:
+    """Retire only the player handle returned by launch_warudo."""
     if proc is not None and proc.poll() is None:
         try:
             proc.terminate()
@@ -899,6 +970,11 @@ def close_warudo_cleanly(proc) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def close_warudo_cleanly(proc) -> None:
+    # The original dual-camera CLI retains its legacy full desktop shutdown.
+    close_owned_warudo(proc)
     subprocess.run(
         [
             "powershell", "-NoProfile", "-Command",
@@ -917,8 +993,7 @@ def main() -> int:
     ap.add_argument("--ffmpeg", default="ffmpeg")
     ap.add_argument("--warudo", type=Path, default=WARUDO)
     args = ap.parse_args()
-    if args.warudo.is_file() or args.warudo.suffix.lower() == ".exe":
-        args.warudo = args.warudo.parent
+    args.warudo = warudo_root(args.warudo)
 
     slug = args.slug
     vrm_src = args.vrm or (PROJECT_ROOT / "characters" / slug / f"{slug}.vrm")
@@ -928,15 +1003,6 @@ def main() -> int:
     cat = load_catalog()
     scene_name = f"Factory-{slug}-Showcase"
     vrm_filename = f"{slug}.vrm"
-
-    # 1. Install VRM, generic FactorySafePoseRuntime.cs, and scene cleanly into Warudo StreamingAssets
-    char_dst = args.warudo / "Warudo_Data" / "StreamingAssets" / "Characters" / vrm_filename
-    scene_dst = args.warudo / "Warudo_Data" / "StreamingAssets" / "Scenes" / f"{scene_name}.json"
-    playground_dst = args.warudo / "Warudo_Data" / "StreamingAssets" / "Playground" / "FactorySafePoseRuntime.cs"
-    shutil.copy2(vrm_src, char_dst)
-    if SAFE_POSE_SRC.is_file():
-        playground_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(SAFE_POSE_SRC, playground_dst)
 
     # Auto-detect sleeve padding & expression library from character_spec.json
     spec_path = PROJECT_ROOT / "characters" / slug / "character_spec.json"
@@ -950,8 +1016,7 @@ def main() -> int:
 
     scene_obj = build_showcase_scene(cat, args.warudo, slug, scene_name, vrm_filename, arm_padding=arm_padding, spec_data=spec_data)
     scene_text = json.dumps(scene_obj, ensure_ascii=False, indent=2) + "\n"
-    scene_dst.write_text(scene_text, encoding="utf-8")
-    os.utime(scene_dst, None)
+    install_warudo_scene(args.warudo, vrm_src, vrm_filename, scene_name, scene_text)
 
     out_dir = PROJECT_ROOT / "characters" / slug / "showcase"
     take_dir = out_dir / "take_live"
@@ -965,17 +1030,7 @@ def main() -> int:
     try:
         close_warudo_cleanly(None)
         print(f"[stage4] Launching Warudo for {scene_name}...", flush=True)
-        warudo_proc = subprocess.Popen(
-            [
-                str(args.warudo / "Warudo.exe"),
-                "-screen-fullscreen", "0",
-                "-screen-width", "1920",
-                "-screen-height", "1080",
-            ],
-            cwd=str(args.warudo),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        warudo_proc = launch_warudo(args.warudo, SIZE)
         print("[stage4] Waiting for Warudo to auto-load scene & publish Spout senders...", flush=True)
         time.sleep(4.0)
         senders = wait_for_spout_senders(timeout=90.0)

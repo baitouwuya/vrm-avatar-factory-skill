@@ -1,43 +1,161 @@
-# VRM Avatar Factory — Progressive-Disclosure AI Skill & Interactive Playbook
+<h1 align="center">VRM Avatar Factory</h1>
 
-Turn 2D anime/stylized character illustrations (or existing VRM bases for re-outfitting) into **production-ready VRM 1.0 avatars** with VRoid base sculpting, Tripo P2 + Smart UV + 4K/8K PBR generation, landmark-relative Blender rigging, MToon1 linear exposure & skin parity, VRM 1.0 SpringBone physics, identity-skeleton normalization, headless multi-pose QA, and optional Warudo real-time verification.
+<p align="center">
+  <strong>面向 AI Coding Agent 的渐进式 VRM 1.0 虚拟形象生产技能与交互式工程手册</strong>
+</p>
 
-- **AI-Ready Progressive-Disclosure Skill**: [`skills/vrm-avatar-factory/SKILL.md`](./skills/vrm-avatar-factory/SKILL.md) — keeps base context ultra-lean (~115 lines) and loads stage playbooks, 16 failure modes, 7 JSON recipes, and 7 hard-won deep-dive manuals strictly on demand.
-- **Integrated Executable Toolset**: 14 production Python scripts + Unity C# runtime bundled under [`skills/vrm-avatar-factory/scripts/`](./skills/vrm-avatar-factory/scripts/) (including `qa_high_contrast.py` and `stitch_contact_sheet.py`).
-- **Zero-Dependency Interactive Offline HTML**: [`docs/index.html`](./docs/index.html) (Light Mode, interactive Graph View + Doc View + embedded scripts & visual before/after thumbnails) — open locally by double-clicking or share via GitHub Pages.
+<p align="center">
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="https://vrm.dev/en/"><img src="https://img.shields.io/badge/Standard-VRM%201.0-6366f1?style=flat-square" alt="VRM 1.0" height="20" /></a>
+  <a href="https://www.blender.org/"><img src="https://img.shields.io/badge/Blender-5.0%2B-f97316?style=flat-square" alt="Blender 5.0+" height="20" /></a>
+  <a href="./skills/vrm-avatar-factory/scripts/apply_cel_shader.py"><img src="https://img.shields.io/badge/LookDev-MToon%201.0%20Cel-ec4899?style=flat-square" alt="MToon 1.0 Cel" height="20" /></a>
+  <a href="https://baitouwuya.github.io/vrm-avatar-factory-skill/"><img src="https://img.shields.io/badge/Docs-Interactive%20Playbook-10b981?style=flat-square" alt="Interactive Playbook" height="20" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-3b82f6?style=flat-square" alt="Apache-2.0" height="20" /></a>
+</p>
+
+<p align="center">
+  <a href="https://baitouwuya.github.io/vrm-avatar-factory-skill/showcase.html" title="点击观看 40 秒 720p/30fps 完整高清视频">
+    <img src="./docs/media/showcase-montage-preview.webp" alt="VRM Avatar Factory 9-Avatar Showcase Montage Preview" width="840" />
+  </a>
+</p>
+
+<p align="center">
+  <sub>
+    <strong>实机成果展示</strong>：9 位不同体型与服装复杂度的 VRM 1.0 角色（高挑赛博兔、Q 版迷你猫娘、卫衣短裤、开衩长风衣、及地长裙女仆/礼服、LED 面罩兔）——统一 MToon 1.0 三渲二、V5 长裙防穿模物理、裙底烤黑贴图自动净化、Warudo 实机动态表情与九宫格同屏旋跳收尾。<br />
+    ▶ <a href="https://baitouwuya.github.io/vrm-avatar-factory-skill/showcase.html"><b>在线播放完整 40s 视频（HTML5 播放器）</b></a> ·
+    <a href="./docs/media/showcase-montage.mp4"><b>直接打开 / 下载 MP4（3.5 MB）</b></a> ·
+    <a href="https://baitouwuya.github.io/vrm-avatar-factory-skill/"><b>打开交互式工程手册</b></a>
+  </sub>
+</p>
+
+<details>
+<summary>📸 展开查看 9 位实测角色 3×3 静态总览图</summary>
+<p align="center">
+  <img src="./docs/media/showcase-lineup-3x3.jpg" alt="9-Avatar Lineup Contact Sheet" width="880" />
+</p>
+</details>
 
 ---
 
-## Interactive Visual Reference (Human-Friendly & Rapid Sharing)
+## 这是什么？
 
-- **Local Offline Viewing**: Open [`docs/index.html`](./docs/index.html) directly in any browser (zero internet or server required).
-- **GitHub Pages**: Configured from `/docs` (`docs/index.html` + `docs/.nojekyll`). Once Pages is enabled on GitHub, share the single URL directly with teammates or other agents.
+`vrm-avatar-factory` 是一套专为 AI 编程助手（Antigravity、Claude Code、Codex、Cursor 等）设计的**渐进式披露（Progressive-Disclosure）生产技能**：将 2D 角色立绘（二次元 / 风格化 / Q 版 Chibi）或已有 VRM 素体，端到端转化为**可直接上线 Warudo / Unity / VSeeFace 的生产级 VRM 1.0 模型**。
+
+整条流水线打通了 **VRoid 素体塑形 → Tripo 模块化生成 → Blender 精准贴合与权重蒙皮 → V5 SpringBone 物理 → MToon 1.0 三渲二与裙底贴图清洗 → 独立重导入硬门禁 QA → Warudo 实机展示录制**，并把反复踩坑验证过的几何、物理与渲染不变量沉淀为确定性脚本和按需加载的深度文档。
 
 ---
 
-## Progressive-Disclosure Skill Architecture
+## 核心能力亮点
+
+- **全服装形态自适应蒙皮与物理**
+  - **紧身短裤 / 裤装**：按左右独立骨盆 BVH 径向投影，消除 75° 前倾臀部压扁与短裤背面皮肤穿模；彻底隔离关裙路由。
+  - **开衩长风衣 / 披风**：独立风衣下摆隔离路由，避免腿骨权重污染衣摆。
+  - **及地长裙（V5 长裙物理）**：`skirt_physics.py` 强制 `center = humanoid.hips` 防止空中旋跳倒扣缠绕，双侧大腿 + 小腿胶囊在真实膝盖处无缝衔接并前倾偏置，按所有控制关节与末端模拟点严格限制半径上限（默认保留 `6 mm` 零静止穿透余量），搭配 `FRONT 1.00 / SIDE 0.72 / BACK 0.30` 幂等垂坠扇区权重。
+- **无损后处理 LookDev（全部支持字节级幂等重跑）**
+  - **三渲二风格化（`apply_cel_shader.py`）**：直接改写 GLB JSON 保留原始 BIN 字节，自动保护眼/眉/睫毛/口腔/隐藏体表与透明通道，支持薄白裙描边柔化消除细碎黑线。
+  - **裙底烤黑贴图自动清洗（`underskirt_leg_textures.py`）**：按 3D 腿骨管精确光栅化 UV，保护共享图集上的其他网格、白丝袜/靴口边界与 Alpha，在线性色彩空间匹配脸部肤色并外扩 6 px 防缝隙黑边。
+- **零妥协 Fresh-Import 独立 QA 门禁（`stage3_qa.py`）**
+  - 每次修改导出必须用**全新 Blender 场景重导入最终 VRM** 验算，输出影棚多视角图与 3 套高对比度缺陷放大诊断板。
+  - 硬拦截缺失腿段、裙腿粘连桥、裙腰腿部权重串扰、高抬腿拉伸、缺失 `hips` center、序列化胶囊/末端穿透与声明裸腿区域的烤黑残留；发布必须同时满足对应 `vrm_sha256` 的 `qa_complete: true` 与 `passed: true`。
+- **单角色 Warudo 实机录制（Stage 4）**
+  - 支持 **双机位物理检验录制**（`stage4_warudo_showcase.py`）与 **居中宽阔舞台单机位录制**（`stage4_center_stage.py`，1920×1080 / 30 fps，真实变换身高自适应构图、预乘 Alpha 透明合成、动态接触阴影与地面微倒影、自动适配 VRoid 7 套表情与 LED 面罩表情）。
+
+---
+
+## 快速安装
+
+### 方式一：通用 Skills CLI（推荐）
+
+```bash
+npx skills add baitouwuya/vrm-avatar-factory-skill
+```
+
+### 方式二：手动安装（Antigravity / Claude Code / Codex / Cursor）
+
+克隆仓库并将 `skills/vrm-avatar-factory/` 复制（或软链接）到对应客户端的技能目录：
+
+| 客户端 | 推荐安装路径 |
+| --- | --- |
+| **Antigravity** | `<workspace>/.agents/skills/vrm-avatar-factory` 或 `~/.gemini/config/skills/vrm-avatar-factory` |
+| **Claude Code** | `~/.claude/skills/vrm-avatar-factory` |
+| **Codex** | `~/.codex/skills/vrm-avatar-factory` |
+| **Cursor** | `.cursor/skills/vrm-avatar-factory` |
+
+### 首次运行环境探测（执行一次即可）
+
+```bash
+python skills/vrm-avatar-factory/scripts/env_check.py
+```
+
+脚本会自动探测本机 Blender、VRM Add-on、`vrm-ctl`/`vroid-ctl`、Node.js、`tripo-cli`、Python（Pillow/NumPy）、FFmpeg 与 Warudo 路径，并写入已 gitignore 的 `skills/vrm-avatar-factory/config/env.json`。外部工具下载与配置指引见 [04-external-tools-setup.md](./skills/vrm-avatar-factory/references/04-external-tools-setup.md)。
+
+---
+
+## 阶段流程与核心脚本一览
+
+| 阶段 / 脚本 | 职责与核心能力 |
+| --- | --- |
+| **入口路由** · [`SKILL.md`](./skills/vrm-avatar-factory/SKILL.md) | Agent 首读路由卡：明确 Stage 0–4 顺序、硬性不变量与按症状加载深潜文档规则。 |
+| **Stage 0** · `stage0_vroid_base.py` / `stage0_tpose_ref.py` / `stage0_audit_base.py` | VRoid 素体塑形、标准 T-Pose 参考图渲染与素体审计。 |
+| **Stage 1** · `stage1_tripo_gen.py` / `stage1_mesh_review.py` | Tripo 模块化服装/发型/配饰生成与多角度网格审核。 |
+| **Stage 2** · `stage2_fit_rig_vrm.py` + `vrm_glb.py` + `skirt_physics.py` | Blender 贴合、裙/腿/短裤/风衣分流蒙皮、骨架归一化、V5 长裙物理求解、可选后处理，输出带 `vrm_sha256` 的 `stage2_report.json`。 |
+| **LookDev** · `apply_cel_shader.py` / `underskirt_leg_textures.py` | 可通过 `spec.json` 的 `lookdev.cel_shader` 与 `lookdev.clean_underskirt_legs` 自动接入，也可作为独立 CLI 幂等运行。 |
+| **Stage 3** · `stage3_qa.py` + `qa_high_contrast.py` | Fresh-Import 重导入审计、15 步高抬腿与压力姿态检测、序列化物理与贴图审计、高对比度缺陷放大诊断板。 |
+| **Stage 4** · `stage4_warudo_showcase.py` / `stage4_center_stage.py` | 双机位物理录制或 1920×1080 居中开阔舞台录制（`--scene-only` 预览 JSON，`--install` 部署，`--out-mp4` 实录）。 |
+
+完整命令行参数与配置配方请参阅 [01-stage-playbook.md](./skills/vrm-avatar-factory/references/01-stage-playbook.md) 与 [03-recipes-and-specs.md](./skills/vrm-avatar-factory/references/03-recipes-and-specs.md)。
+
+---
+
+## 交互式离线工程手册
+
+本仓库内置单文件交互式手册 [`docs/index.html`](./docs/index.html)，包含流程图、全套文档阅读包、可视化案例与带 SHA-256 校验的脚本下载库：
+
+- **本地离线查看**：直接用浏览器双击打开 [`docs/index.html`](./docs/index.html)（零网络、零本地服务依赖）。
+- **在线访问**：通过 GitHub Pages 访问 [https://baitouwuya.github.io/vrm-avatar-factory-skill/](https://baitouwuya.github.io/vrm-avatar-factory-skill/)。
+- **同步刷新载荷**：修改 `skills/vrm-avatar-factory/` 下任意规范文档或脚本后，运行以下命令即可重新打包嵌入并校验一致性：
+
+```bash
+python docs/refresh_index_payload.py
+python docs/refresh_index_payload.py --check
+```
+
+---
+
+## 仓库结构（渐进式披露设计）
 
 ```text
 vrm-avatar-factory-skill/
+├── README.md                                  # 中文主页（当前文件）
+├── README.en.md                               # English README
 ├── docs/
-│   ├── index.html                           # Self-contained offline Light-Mode interactive Graph + Doc reference
-│   └── .nojekyll                            # GitHub Pages static passthrough
+│   ├── index.html                             # 单文件交互式离线手册（内嵌 39 文件 / 20 脚本）
+│   ├── showcase.html                          # 9 角色混剪蒙太奇 HTML5 播放页
+│   ├── media/                                 # 预览动图（WebP）、720p MP4 与 3×3 阵容图
+│   ├── refresh_index_payload.py               # 零依赖站点内嵌载荷同步器
+│   └── .nojekyll                              # GitHub Pages 静态直出标记
 └── skills/
     └── vrm-avatar-factory/
-        ├── SKILL.md                         # [Level 1 · Always Loaded on Activation] ~150-line routing hub & 5 invariants
-        ├── config/                          # Non-secret proportion presets & Warudo animation catalog (env.json is gitignored)
-        ├── templates/                       # Starter env.example.json & character_spec.example.json
-        ├── scripts/                         # [Executable Layer] 14 integrated Python scripts + warudo/FactorySafePoseRuntime.cs
+        ├── SKILL.md                           # [Level 1] 路由入口与核心不变量
+        ├── config/                            # 体型预设与 Warudo 动作目录（env.json 已忽略）
+        ├── templates/                         # env.example.json & character_spec.example.json
+        ├── assets/backdrops/                  # 默认暮光天台开阔舞台背景
+        ├── scripts/                           # Stage 0–4、共享 GLB/物理/三渲二/洁腿工具与 C# 运行时
         └── references/
-            ├── 01-stage-playbook.md         # [Level 2 · Stage On-Demand] Exact CLI commands, concurrency DAG & gates
-            ├── 02-invariants-and-qa-gates.md# [Level 2 · QA On-Demand] 5 invariants, High-Contrast QA gates & 16 failure modes
-            ├── 03-recipes-and-specs.md      # [Level 2 · Config On-Demand] 7 declarative JSON parameter recipes
-            ├── 04-external-tools-setup.md   # [Level 2 · Setup On-Demand] Toolchain links & env_check.py setup
-            └── deep-dives/                  # [Level 3 · Symptom-Triggered Specialist Manuals]
+            ├── 01-stage-playbook.md           # [Level 2] 各阶段精确命令、并发 DAG 与门禁
+            ├── 02-invariants-and-qa-gates.md  # [Level 2] 导出不变量与完整发布门禁
+            ├── 03-recipes-and-specs.md        # [Level 2] 声明式参数配方手册
+            ├── 04-external-tools-setup.md     # [Level 2] 外部工具链安装与环境配置
+            ├── self-audit-and-emergence.md    # [Level 2] 自主审计与缺陷复盘案例库
+            └── deep-dives/                    # [Level 3] 按症状按需查阅的 8 篇专题调优指南
                 ├── wig-head-fit-trilemma.md
                 ├── warudo-gravity-flip.md
                 ├── lateral-ears-cartilage.md
                 ├── ahoge-and-ghost-sleeve.md
+                ├── chibi-qversion-playbook.md
                 ├── aline-skirt-and-high-knee.md
                 ├── high-contrast-qa-and-hair-combing.md
                 └── oneshot-3x-speedup.md
@@ -45,38 +163,6 @@ vrm-avatar-factory-skill/
 
 ---
 
-## Installation for AI Coding Agents
+## 开源协议
 
-### Option 1 — Universal Skills CLI (`npx skills`)
-```bash
-npx skills add baitouwuya/vrm-avatar-factory-skill
-```
-
-### Option 2 — Manual Install (Antigravity / Claude Code / Codex / Cursor)
-Clone the repository and copy (or symlink) `skills/vrm-avatar-factory/` into your agent's skills directory:
-- **Antigravity**: `<workspace>/.agents/skills/vrm-avatar-factory` or `~/.gemini/config/skills/vrm-avatar-factory`
-- **Claude Code**: `~/.claude/skills/vrm-avatar-factory`
-- **Codex**: `~/.codex/skills/vrm-avatar-factory`
-- **Cursor**: `.cursor/skills/vrm-avatar-factory`
-
-### First-Time Host Environment Probe (Run Once)
-```bash
-python skills/vrm-avatar-factory/scripts/env_check.py
-```
-This probes Blender, VRM Add-on, `vrm-ctl`/`vroid-ctl`, Node.js, `tripo-cli`, Python (`Pillow`/`NumPy`), FFmpeg, and Warudo once and writes a gitignored `skills/vrm-avatar-factory/config/env.json`. See [`skills/vrm-avatar-factory/references/04-external-tools-setup.md`](./skills/vrm-avatar-factory/references/04-external-tools-setup.md) for download links.
-
----
-
-## Core Engineering Highlights
-
-1. **Avatar-Only Sanitation**: Automatically strips handheld props (weapons, axes, books, staffs, bags), floating pets/companions, and detached VFX at Stage 0A/1A so both hands stay empty and clean in T-Pose.
-2. **3× Faster Concurrency Topology (35–45 min target)**: One-shot env probe + strict Stage 0A `concurrency=1` + 3-way parallel fan-out (`VRoid ∥ Outfit ∥ Hair/PBR`) + single-process Blender Stage 2 chained into Stage 3 fresh-import QA.
-3. **Warudo / UniVRM 1.0 Gravity-Flip Immunity**: Post-export `normalize_vrm1_skeleton_identity()` zeroes all Humanoid & SpringBone local rotations (`max_bind_err = 0.0`, `WARUDO_NORMALIZE_TRIGGERS == 0`) so Warudo never inverts downward gravity upward.
-4. **Full Garment, Hair & Pendant Coverage**: Verified declarative recipes for oversized outerwear, fitted/armor outfits, long back-combed hair (`comb_back_hair` + `sideburn_owned_verts` + shared solid-body colliders), cartilage lateral ears, 3D curved ahoge, wide pleated A-line skirts with 0.3mm welded child `skirt_pendants`, watertight collar/waist sealing, and puffy-sleeve AO delighting.
-5. **3-Board High-Contrast QA Trinity**: Auto-runs `qa_high_contrast.py` during Stage 3 to generate unlit semantic flat-color (`qa_semantic_flatcolor.png`), Red/Blue signed-distance clipping diff map (`qa_clipping_diff_map.png`), and Blue/Red/Green Face Orientation (`qa_face_orientation.png`) boards that catch arm-skewering, hijacked tendrils, and collarbone/navel cutouts textured renders hide.
-
----
-
-## License
-
-Apache-2.0 — see [`LICENSE`](./LICENSE).
+基于 **Apache-2.0** 协议开源，详见 [`LICENSE`](./LICENSE)。

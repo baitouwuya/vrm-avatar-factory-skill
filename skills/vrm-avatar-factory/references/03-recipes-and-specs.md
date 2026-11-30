@@ -1,6 +1,6 @@
 # Declarative JSON Recipes & Parameter Bounds
 
-Adapt these proven recipes inside `character_spec.json` instead of editing `stage2_fit_rig_vrm.py`.
+Merge these option blocks into `character_spec.json`. For a `modules` example, update the existing entry with the matching `name`. Stage 4 framing and recording options belong on the recorder command line.
 
 ---
 
@@ -44,26 +44,14 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
 
 ---
 
-## 3. Fitted Outfit (Bodysuit / Armor / Mini Skirt)
-- Purity-gated hybrid segmentation (`island_purity >= 0.88` → UV island vote; straddling islands → HSV + PBR fallback).
-- Keep rigid armor plates bone-dominant; strip inner base body via silhouette raycast with landmark-relative margins (`~0.010–0.012 * height`).
+## 3. Fitted Outfit (Shorts / Pants / Bodysuit / Armor)
+
+Use the fitted route for close-fitting lower-body garments. It transfers the same-side pelvis-to-thigh gradient to preserve the hip crease. Keep open-coat hem isolation on the `flared_coat` route. For a measured closed skirt, use the skirt recipe below.
 
 ```json
 {
-  "fit_overrides": {
-    "base_clearance_m": 0.004,
-    "silhouette_raycast_strip": true,
-    "neck_margin_height_frac": 0.011
-  },
-  "material_segmentation": {
-    "mode": "hybrid_uv_pbr",
-    "island_purity_gate": 0.88,
-    "matte_gold_hsv_fallback": true
-  },
-  "outfit_weight_tuning": {
-    "skirt_leg_follow": 0.65,
-    "rigid_armor_bone_dominant": true
-  }
+  "physics_spec": {"skirt": {"enabled": false, "physics_profile": "auto"}},
+  "modules": [{"name": "outfit_body", "garment_type": "fitted"}]
 }
 ```
 
@@ -138,68 +126,67 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
 ---
 
 ## 5. Wide A-Line / Petticoat Long Skirt
-- Force `skirt_leg_follow = 0.0` (Leg `<= 10%`, `SEC_Skirt >= 80%`) and `cut_interleg_bridges = false`.
-- 12 chains × 5 bones with front-pair knee-meridian alignment + tapered thigh & 4-sphere lower-leg colliders + post-export `normalize_vrm1_skeleton_identity()`.
+
+Use the measured cloth and leg domains and keep direct cloth leg follow at zero. V5 centers springs on `hips`, uses knee-joined capsules with forward bias, and applies front/side/back `Skirt_Drape` ratios. Stage 2 requires the serialized clearance margin and Stage 3 verifies zero signed overlap.
+
+| `physics_spec.skirt.physics_profile` | Use |
+| --- | --- |
+| `auto` (default) | Use V5 for a measured long skirt with chains when `allow_long_skirt` is true (default). Otherwise generated skirt chains use legacy spheres. |
+| `long_v5` | Force V5 for a long dress with generated `SEC_Skirt_<sector>` chains. Requires `enabled: true` (default). |
+| `legacy` | Keep sphere colliders for mini or medium skirts and legacy comparisons. |
 
 ```json
 {
-  "outfit_weight_tuning": {
-    "skirt_leg_follow": 0.0,
-    "smooth_torso_leg_seam": true,
-    "weight_smooth_iters": 10
-  },
-  "outfit_module": {
-    "cut_interleg_bridges": false,
-    "skirt_upper_x_scale": 0.90
-  },
+  "modules": [
+    {"name": "outfit_body", "garment_type": "skirt", "weight_tuning": {"skirt_leg_follow": 0.0}}
+  ],
   "physics_spec": {
-    "gravity_dir": [0, 0, -1],
-    "post_smooth_iters": 8,
     "skirt": {
       "enabled": true,
+      "physics_profile": "auto",
       "allow_long_skirt": true,
-      "waist_offset_torso": 0.04,
+      "min_rest_clearance_m": 0.006,
       "chains": 12,
-      "bones_per_chain": 5,
-      "weight_blend": 0.95,
-      "stiffness": 0.48,
-      "stiffness_tip": 0.30,
-      "drag": 0.46,
-      "gravity_power": 0.34,
-      "hit_radius": 0.020
+      "bones_per_chain": 5
     }
   }
 }
 ```
+
+`0.006` meters is the default V5 margin. The chain counts above are recipe values. V5 supplies its own joint tuning. See the measured-length rule and clearance cap in the [A-line deep dive](deep-dives/aline-skirt-and-high-knee.md).
 
 ---
 
-## 6. MToon1 Skin Parity & Linear Exposure Calibration
+## 6. MToon 1.0 Skin Parity & Optional Post-Export Lookdev
+
+Use `material_stylization` to set MToon skin parity and linear cloth headroom. Enable `lookdev` passes for the surfaces that need them. Stage 2 runs cel first and cavity cleanup second after skeleton normalization. Stage 3 reads the same cleanup declaration.
 
 ```json
 {
-  "mtoon1_calibration": {
-    "bright_garment_base_color_linear": [0.66, 0.66, 0.68, 1.0],
-    "highlight_clipping_ratio_max": 0.05,
-    "global_binary_despill": {
-      "bare_skin": false,
-      "colored_garment": false,
-      "cyan_head_strip_only": true
-    }
+  "material_stylization": {
+    "enabled": true,
+    "skin_harmonize": {"enabled": true},
+    "cloth": {"base_color": [0.66, 0.66, 0.68, 1.0]}
   },
-  "skin_parity": {
-    "isolate_unstripped_module_skin": true,
-    "strip_normal_map_on_skin": true,
-    "inherit_from_base_body_skin": [
-      "baseColorFactor",
-      "shadeColorFactor",
-      "shadingShiftFactor",
-      "shadingToonyFactor",
-      "giEqualizationFactor"
-    ]
+  "lookdev": {
+    "cel_shader": {"enabled": true, "outline_scale": 1.0, "thin_wall_outline": "auto"},
+    "clean_underskirt_legs": {"enabled": true, "mode": "auto"}
   }
 }
 ```
+
+- **Cel.** `true` enables the default pass. `outline_scale` defaults to `1.0` and `thin_wall_outline` defaults to `"off"`. Choose `"auto"` to measure bright double-walled cloth and soften its outline. `thin_wall_materials` names explicit editable cloth exceptions. `authored_materials` names materials to preserve.
+- **Leg cleanup.** `true` enables `auto`. An options object can select a mode, an exact `materials` list, an explicit sRGB `skin_rgb` triplet (0–255), or measured `stocking_cuff_y_m` and `boot_cuff_y_m` in rest VRM +Y meters. The pass preserves alpha and protects cuff and shared atlas coverage.
+
+| Cleanup `mode` | Use |
+| --- | --- |
+| `auto` (default) | Detect a light stocking cuff or evidence of a baked skin-cavity shadow. Ambiguous legwear is left as authored. `expect_bare_skin: true` declares skin intent. |
+| `dark_only` | Lift dark eligible texels above the stocking cuff and preserve light cuff details. |
+| `full_leg` | Recolor bare leg above the boot cuff with feathering at the boundary. |
+
+**Intentional dark legwear.** Use `{"lookdev":{"clean_underskirt_legs":{"mode":"auto","expect_bare_skin":false}}}`. This gives `declared_legwear` and exempts that texture from cavity repair and audit. Both stages resolve cleanup from `lookdev.clean_underskirt_legs` first, then `physics_spec.skirt.clean_underskirt_legs`, then `physics_spec.skirt.expect_bare_skin`. Enabled cleanup inherits the skirt’s `expect_bare_skin` when omitted in its options. A lone skirt-level `false` disables cleanup. Use `auto` with the exemption.
+
+Pass the same spec to Stage 3 and require full `qa_report.passed`. See the audit thresholds and preservation rules in [Invariants & QA gates](02-invariants-and-qa-gates.md#4-stage-3-release-gates).
 
 ---
 
@@ -296,6 +283,22 @@ Adapt these proven recipes inside `character_spec.json` instead of editing `stag
   }
 }
 ```
+
+---
+
+## 8. Single-Camera Open-Stage Recording
+
+Use `stage4_center_stage.py` with a Stage 3-approved VRM. `--env backdrop` uses the bundled rooftop image and `--suite kawaii` runs the dance, loop, and spinning-jump beats.
+
+```bash
+python -B "$SCRIPTS/stage4_center_stage.py" --vrm "$VRM" --slug "$SLUG" \
+  --env backdrop --suite kawaii --camera-z-scale 0 \
+  --out-mp4 "$WORK/${SLUG}-center.mp4"
+```
+
+- **Petite Chibi.** Start with `--camera-z-scale 0` to fit the transformed bounds. Read the resolved scale in the recording log. A smaller positive override moves the camera closer. Check head and foot margins throughout the spin and jump before keeping the tighter crop. For the backdrop, adjust `--foot-y` if the resting feet miss the floor mark.
+- **LED mask emotes.** Author `Emote_Happy`, `Emote_Wink`, and `Emote_Sparkle` morph targets on the same mesh and preserve them in `extras.targetNames`. The recorder prefers a `Face` mesh with `Fcl_MTH_Joy` or `Fcl_EYE_Joy_L`. Without that candidate, it selects a mask carrying all three emotes and prefers the renderer named `P2 Mask Graphic Relief`. In `kawaii`, check the happy, wink, and sparkle graphics at cues such as `Cheerful`, `WinkL`, and `IdolBeam`. `showcase` maps GentleSmile, Cheerful, PlayfulSurprised, and Wink to the LED library.
+- **Scene preview and capture.** Use `--scene-only --out-scene` to inspect framing JSON. See all recording and deployment flags in the [stage playbook](01-stage-playbook.md#single-camera-center-stage).
 
 ---
 

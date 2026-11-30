@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VRM Avatar Factory — 9-Avatar Showcase Montage</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1220;
+      --card: #171b2e;
+      --border: rgba(210, 220, 255, 0.14);
+      --text: #eef1ff;
+      --muted: #9aa6c8;
+      --accent: #8fa8ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top, #1f2544 0%, var(--bg) 62%);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 1120px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px 22px 22px;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+    }
+    .head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+    .links a {
+      color: var(--accent);
+      text-decoration: none;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .links a:hover { background: rgba(143, 168, 255, 0.14); }
+    video {
+      width: 100%;
+      border-radius: 12px;
+      display: block;
+      background: #090b14;
+      outline: none;
+    }
+    .meta {
+      margin-top: 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="head">
+      <h1>VRM Avatar Factory — 9-Avatar VRM 1.0 Showcase Montage (40s · 30 fps)</h1>
+      <div class="links">
+        <a href="./media/showcase-montage.mp4" download>Download MP4</a>
+        <a href="./index.html">Interactive Playbook</a>
+        <a href="https://github.com/baitouwuya/vrm-avatar-factory-skill">GitHub Repo</a>
+      </div>
+    </div>
+    <video controls autoplay loop muted playsinline poster="./media/showcase-lineup-3x3.jpg">
+      <source src="./media/showcase-montage.mp4" type="video/mp4" />
+      Your browser does not support HTML5 video. <a href="./media/showcase-montage.mp4">Download MP4</a>.
+    </video>
+    <p class="meta">
+      All 9 avatars (Cyber Bunny Reoutfit, Petite Chibi Starry Neko, Silver Hoodie, Silver Cyber Blue, Gold Cyber Bunny,
+      Whale Maid, Classic Whale Maid, Marigold Maiden, and Masked Bunny) were rigged, look-developed with MToon 1.0 cel shading,
+      validated with Stage 3 fresh-import QA, and captured in Warudo via <code>vrm-avatar-factory</code>.
+    </p>
+  </main>
+</body>
+</html>

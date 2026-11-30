@@ -13,15 +13,15 @@ Use this reference when executing stages, chaining commands, or deciding what ca
 | **03A** | Stage 0C | `🔗 Batch · Parallel` | Chain `make_overlay_and_grid.py` + `stage0_audit_base.py` in one command (< 10s) while Tripo PBR finishes. Loop back to `02A` immediately if `IoU%` or `Eye Δ%` is off. |
 | **02B** | Stage 1A | `⚡ Batch Parallel` | Submit all independent 3D modules (`outfit_body`, `hair_ears`, `tail`, `wings`) concurrently (respecting API concurrency cap ≤ 2–3) and wait once. Always run **P2 → Smart UV (`--no-bake`)** before PBR. |
 | **02C** | Stage 1B | `⚡ Parallel · Batch Review` | Bake 4K/8K PBR on Smart UV; use a saturated cyan/green mannequin head for hair modules; render all module review sheets in **one** `stage1_mesh_review.py` call. |
-| **03B–04B** | Stage 2A/2B/2C | `🔗 Single Process` | Execute landmark fit, back-hair combing, watertight collar/waist sealing, stripping, seam-safe rigging, SpringBone (+ `skirt_pendants`), MToon1 calibration (+ `delight_under_sleeve_ao`), and identity-skeleton VRM 1.0 export in **one** `stage2_fit_rig_vrm.py` invocation (~70–100s). |
-| **05** | Stage 3 | `🔗 Chained Immediately` | Chain `stage3_qa.py` right after Stage 2 in a fresh headless Blender process (~25–40s); automatically invokes `qa_high_contrast.py` to produce the **3-Board High-Contrast QA Trinity**. During physics-only hot iterations where geometry is unchanged, you may jump straight to Stage 4 to save 50%. |
-| **06–07** | Stage 4 + Deliver | `🔗 Single Command` | Deploy VRM + `FactorySafePoseRuntime.cs`, record 28s Warudo Spout capture, extract dense 1.5fps full-video grid (`dense_all_28s`) + macro closeups, and generate 50/50 Input-vs-Final overlay in one shot (~70s). |
+| **03B–04B** | Stage 2A/2B/2C | `🔗 Single Process` | Execute landmark fit, back-hair combing, watertight collar/waist sealing, stripping, seam-safe rigging, SpringBone (+ `skirt_pendants`), MToon1 calibration (+ `delight_under_sleeve_ao`), and normalized VRM 1.0 export in **one** `stage2_fit_rig_vrm.py` invocation. This run also handles V5 skirt physics and enabled post-export lookdev. |
+| **05** | Stage 3 | `🔗 Chained Immediately` | Run `stage3_qa.py` in a fresh Blender process after every changed VRM, including physics-only and lookdev revisions. Require the full `qa_report.passed` before advancing. |
+| **06–07** | Stage 4 + Deliver | `🔗 Single Command` | Choose a 28 s dual-camera studio showcase or a single-camera center-stage recording. Each recorder deploys the VRM and runtime and produces an MP4 and a review sheet. |
 
 ---
 
 ## 2. Reference CLI Commands
 
-Assume `SCRIPTS=skills/vrm-avatar-factory/scripts` and `WORK=./workdirs/<slug>`.
+Run the examples from the repo root. Set `SCRIPTS=skills/vrm-avatar-factory/scripts`, `SLUG` to the spec’s `slug`, and `WORK` to the avatar’s working directory.
 
 ### Step 00 — One-Shot Host Environment Probe
 ```bash
@@ -101,48 +101,118 @@ blender --background --factory-startup --python-exit-code 1 \
 - Verify `P2 -> Smart UV` vertex displacement `== 0.0` and chart compression `>= 8×`.
 - Catch bad topology (merged armpits, fused props, broken hands) here before entering Stage 2.
 
-### Step 03B–05 — Stage 2 Assembly + Chained Stage 3 Fresh-Import & High-Contrast QA
+### Step 03B–04B — Stage 2 Assembly and Export
+
 ```bash
+SPEC="$WORK/character_spec.json"
+VRM="$WORK/$SLUG.vrm"
 blender --background --factory-startup --python-exit-code 1 \
   --python "$SCRIPTS/stage2_fit_rig_vrm.py" -- \
-  --spec "$WORK/character_spec.json" --workdir "$WORK"
-
-blender --background --factory-startup --python-exit-code 1 \
-  --python "$SCRIPTS/stage3_qa.py" -- \
-  --vrm "$WORK/<slug>.vrm" \
-  --outdir "$WORK/qa" \
-  --spec "$WORK/character_spec.json"
-
-# Optional standalone 3-Board High-Contrast QA rerun (already auto-run by stage3_qa.py):
-blender --background --factory-startup --python-exit-code 1 \
-  --python "$SCRIPTS/qa_high_contrast.py" -- \
-  --vrm "$WORK/<slug>.vrm" --outdir "$WORK/qa"
+  --spec "$SPEC" --workdir "$WORK"
 ```
+
+Both script arguments are required. Check `stage2_report.json` for the current `vrm_sha256`, `skirt_physics`, and `lookdev` results before reviewing the candidate. Stage 2 normalizes the skeleton, checks serialized spring clearance, then applies any enabled `lookdev.cel_shader` and `lookdev.clean_underskirt_legs` passes in that order.
+
 **Stage 2 Production Assembly Checklist (Declarative Spec Knobs)**:
 - **Wig Alignment & Long Back-Hair Combing**: Enable `anchor_x_by_chroma_chin: true` when one-sided head ornaments exist (keep `scale_xyz: [1, 1, 1]`). Enable `back_hair_drape.comb_back_hair` + `full_body_outfit_clearance: true` so back hair sweeps smoothly behind the virtual 72° lowered-arm/puffy-sleeve corridor **before** 6-segment `bob_hair` chains are built; use `front_tendril_trim_z_m` + `front_tendril_taper_m` for clean bust-plumb cheek locks.
 - **Exclusive Front Tendrils & Solid-Body Hair Colliders**: `stage2_fit_rig_vrm.py` automatically isolates `sideburn_owned_verts` from `BobHair` (preventing 90° broken hooks on head turns) and binds split `HairBackTorsoCore`, `HairFrontTorsoCore`, `HairSkirtCore`, per-sphere rest-clamped `HairUpperArm_L/R` & `HairForearmHand_L/R`, and neighbor `HairWall_BobHair_i`.
 - **Watertight Collar & Waist Sealing**: Keep `skin_strip.neck_cut_z_m` strictly above the collar rim, enable `collar_clamp.snug_to_neck: true` + `fit_overrides.neck_keep_below_m` / `neck_keep_radius_m` (Neck-to-Collarbone `Body` Visibility Seal), and enable `seal_skirt_waist_gap` (two-pass open-rim extrusion + dynamic raycast V-notch seal patch) whenever a skirt meets an overlying corset/bodice.
 - **Pleated Skirt Continuity, Independent 3D Pendants & Sleeve Delighting**: Enable `subdivide_long_skirt_edges: true` on tall pleated skirts, `physics_spec.skirt_pendants` (0.3mm welded true 3D hanging ribbons/tassels parented to nearest `SEC_Skirt_*` or `Hips`/`Spine` with moving `Adaptive_Pendant_*` backstops and `exclude_bottom_anchored_straps: true`), and `material_stylization.cloth.delight_under_sleeve_ao: true` for hollow puffy/bell sleeves.
 
-**Gate 3 (Inspect Textured Renders + Mandatory 3-Board High-Contrast QA Trinity + `qa_report.json`)**:
+#### Standalone VRM Revisions
+
+Use distinct output paths when revising an existing VRM 1.0. Run the relevant commands in physics → cel → leg cleanup order and use the latest output as `$VRM` for the next pass. The cleanup example assumes bare skin. Match any standalone cleanup options in the spec used by Stage 3.
+
+```bash
+python -B "$SCRIPTS/skirt_physics.py" --in-vrm "$VRM" \
+  --out-vrm "$WORK/${SLUG}-v5.vrm" --profile long_v5 --margin 0.006
+python -B "$SCRIPTS/apply_cel_shader.py" --in-vrm "$VRM" \
+  --out-vrm "$WORK/${SLUG}-cel.vrm" --thin-wall-outline auto
+python -B "$SCRIPTS/underskirt_leg_textures.py" --in-vrm "$VRM" \
+  --out-vrm "$WORK/${SLUG}-legs.vrm" --mode auto --options-json '{"expect_bare_skin":true}'
+python -B "$SCRIPTS/underskirt_leg_textures.py" --in-vrm "$WORK/${SLUG}-legs.vrm" \
+  --audit --mode auto --options-json '{"expect_bare_skin":true}'
+```
+
+| Script | CLI details |
+| --- | --- |
+| `skirt_physics.py` | Existing `SEC_Skirt_<sector>` chains required. `--profile long_v5` is the only standalone profile and the default. `--margin` defaults to `0.006` meters. |
+| `apply_cel_shader.py` | `--outline-scale` defaults to `1.0`. `--thin-wall-outline {off,auto}` defaults to `off`. Repeat `--thin-wall-material NAME` for measured cloth exceptions or `--authored-material NAME` for materials to preserve. Both name lists default to empty. |
+| `underskirt_leg_textures.py` | Choose `--out-vrm` for repair or `--audit` for read-only inspection. `--options-json` accepts the cleanup options object. `--mode {auto,dark_only,full_leg}` overrides its `mode`. The resolved default is `auto`. |
+
+### Step 05 — Stage 3 Fresh-Import and High-Contrast QA
+
+Use the same spec and point `$VRM` to the exact variant being reviewed.
+
+```bash
+blender --background --factory-startup --python-exit-code 1 \
+  --python "$SCRIPTS/stage3_qa.py" -- \
+  --vrm "$VRM" --outdir "$WORK/qa" --spec "$SPEC" --fail-on-sanity
+```
+
+`--vrm` and `--outdir` are required. Supply `--spec` so QA sees declared lookdev and skirt intent. Optional `--fail-on-sanity` stops early on a structural or serialized failure. **Gate 3 requires `qa_report.passed` and `qa_report.qa_complete` to be true** and `vrm_sha256` to match the artifact. Read `failures`, `self_audit`, and `serialized_glb`, and inspect the diagnostic and High-Contrast boards. Standalone repair and sanity checks contribute evidence to this gate.
+
+Stage 3 invokes High-Contrast QA. Rebuild those boards alone when diagnosing a visual defect.
+
+```bash
+blender --background --factory-startup --python-exit-code 1 \
+  --python "$SCRIPTS/qa_high_contrast.py" -- --vrm "$VRM" --outdir "$WORK/qa"
+```
+
+**Gate 3 visual review**
 1. `Side-R` — Forehead snug (`hair_forehead_gap <= 0.045 m`), round cranium (`alpha >= 0.80`), zero nose/cheek poke.
 2. `Front` & `Back` — Crown/ears centered (`|hair_crown_x_offset_m| <= 0.012 m`), natural shoulder drop, clean collar/hem, zero dark gray under-sleeve AO on raised arms.
 3. `macro_Face` — Zero skin poke, zero cyan/green fringe, matched face/body/limb skin tone.
-4. `qa_poses_and_physics.png` — 68° standing, 55° arms raised, **15-substep 75° high knee** with skirt drape, active SpringBone sway `>= 3°`, `non_identity_human_bones == 0`, `non_identity_spring_joints == 0`, root-inclusive `rest_overlap == 0.0`.
+4. `qa_poses_and_physics.png` — 68° standing, 55° arms raised, **15-substep 75° high knee** with skirt drape, active SpringBone sway `>= 3°`, `non_identity_human_bones == 0`, `non_identity_spring_joints == 0`, root-inclusive signed clearance per [the Stage 3 gates](02-invariants-and-qa-gates.md#4-stage-3-release-gates).
 5. **Board 1 · `qa_semantic_flatcolor.png`** — Unlit flat-color across `Stand 72°` (4 views), `Twist+Wave`, `High Knee 75°`: verify zero Hot Magenta skin pokes, front tendrils 100% Bright Yellow (never hijacked Cyan), no Cyan hair bisecting Electric Blue sleeves, and independent pendants/tassels tagged Neon Lime (`#33FF40`).
 6. **Board 2 · `qa_clipping_diff_map.png`** — Signed-distance Red=Clipping / Yellow=Grazing / Gray=Ideal / Blue=Floating heatmap: **HARD FAIL** if `Stand 72°` `clip_arms_verts >= 250` or `Twist+Wave` `clip_arms_verts >= 350`.
 7. **Board 3 · `qa_face_orientation.png`** — Blue=Front / Red=Backface / Neon Green=See-Through Hole (with & without hair, including macro collarbone): verify **zero Neon Green see-through holes** at collarbone, neck, or waist/navel, and no hollow red collar bowl.
 
-### Step 06–07 — Stage 4 Warudo Real-Time Verification & Delivery (Optional)
+### Step 06–07 — Stage 4 Warudo Recording and Delivery (Optional)
+
+Use the Stage 3-approved `$VRM`. Save and close open Warudo sessions before recording. Both scripts accept `--warudo` as the install directory or `Warudo.exe` (default `C:\Programs\Steam\steamapps\common\Warudo`) and `--ffmpeg` (default `ffmpeg`). See [Warudo host setup](04-external-tools-setup.md#warudo-recording).
+
+#### Dual-Camera Studio Showcase
+
 ```bash
-python "$SCRIPTS/stage4_warudo_showcase.py" \
-  --vrm "$WORK/<slug>.vrm" \
-  --spec "$WORK/character_spec.json" \
-  --outdir "$WORK/stage4_showcase"
+python -B "$SCRIPTS/stage4_warudo_showcase.py" --slug "$SLUG" --vrm "$VRM"
 ```
-**Gate 4**:
-- `Player.log` shows `WARUDO_NORMALIZE_TRIGGERS == 0`, `non_identity_spring_joints == 0`, `gravityDir == [0, -1, 0]` (confirms real downward gravity, zero 180° flip).
-- Extract and inspect a **dense 1.5fps full-video contact sheet (`dense_all_28s`)** across the entire 28s capture (using `stitch_contact_sheet.py` / `make_overlay_and_grid.py`) plus macro closeups of **raised sleeves** (no dark gray baked AO), **collarbone/waist** (watertight), and **skirt pendants** (independent live sway attached cleanly to moving pleats, zero floating or static sticking).
-- Back turnaround frames show natural downward hair/skirt drape (zero ghost T-Pose sleeve shelf, zero arm-through-hair skewering).
-- Dance/motion frames confirm smooth skirt push, cartilage ear micro-perk (`IsLateral`), and elastic ahoge bounce.
-- Archive verified `.vrm`, `character_spec.json`, `qa_report.json`, `qa_high_contrast_report.json`, High-Contrast QA Trinity boards, contact sheets, and 50/50 Input-vs-Final comparison.
+
+`--slug` is required. The default input is `characters/<slug>/<slug>.vrm` relative to the skill root. The recorder reads `characters/<slug>/character_spec.json` if present for arm padding and its Warudo expression library. The 28 s Medium + Full Body Spout composite, review sheets, and `showcase_report.json` go to `characters/<slug>/showcase/`. The MP4 and two sheets also go to `D:/Output/Deliverables/vrm-avatar-factory/<slug>/`.
+
+#### Single-Camera Center Stage
+
+Record one centered Spout camera. The default open stage composites a transparent take over the bundled rooftop image.
+
+```bash
+python -B "$SCRIPTS/stage4_center_stage.py" --vrm "$VRM" --slug "$SLUG" \
+  --env backdrop --suite kawaii --out-mp4 "$WORK/${SLUG}-center.mp4"
+```
+
+Generate a local scene preview, then add `--install` when deploying that scene to Warudo.
+
+```bash
+python -B "$SCRIPTS/stage4_center_stage.py" --vrm "$VRM" --slug "$SLUG" \
+  --env classroom --scene-only --out-scene "$WORK/${SLUG}-classroom.json"
+```
+
+| Flag | Default and behavior |
+| --- | --- |
+| `--vrm PATH`, `--slug STEM` | Both required. Use a safe filename stem for the installed VRM and scene names. |
+| `--env {backdrop,vr_room,classroom}` | `backdrop` composites the transparent camera feed. `vr_room` and `classroom` capture built-in Warudo rooms. |
+| `--suite {kawaii,showcase}` | `kawaii` runs the 42 s dance and spinning-jump suite. `showcase` reuses the 28 s motion suite with one camera. |
+| `--bg PATH`, `--foot-y PIXELS` | Backdrop input defaults to `assets/backdrops/twilight_rooftop_stage.png` in the skill. Backdrop ground row defaults to `835`. Accepted values are `1` to `1079`. |
+| `--camera-z-scale FLOAT` | `0.0` auto-fits transformed VRM rest bounds with motion headroom. Positive values multiply the preset camera Z distance. |
+| `--arm-padding FLOAT` | `0.055`. Nonnegative value passed to the pose runtime. |
+| `--spout-alpha {premultiplied,straight}` | `premultiplied` for the backdrop feed. Set `straight` when the sender supplies straight alpha. |
+| `--scene-only`, `--install` | `--scene-only` generates scene JSON. Add `--install` to deploy during scene-only mode. Recording installs automatically. |
+| `--out-mp4 PATH`, `--out-sheet PATH` | Recording requires `--out-mp4`. The sheet defaults to `<out-mp4 stem>-contact-sheet.png` beside the MP4. |
+| `--out-scene PATH` | Optional local JSON scene copy. Scene-only mode prints JSON to stdout when this path is omitted. |
+
+Place the outputs at distinct paths outside Warudo and away from the input VRM and backdrop. The recording verifies the 1920×1080, 30 fps MP4 and builds a sheet with a frame from each beat.
+
+**Gate 4 visual review**
+
+- Check `Player.log` for normalization warnings and inspect that spring motion follows downward gravity. Review the generated sheets and sample the whole capture at 1.5 fps for dense coverage, then inspect consecutive frames around the strongest motion and expression changes.
+- Check the airborne turn and landing, deep leg flexion, cloth and hair clearance, and expression readability. Review collar/waist seams, pendants, and sleeve undersides where present. For open stage, inspect alpha edges and foot placement on the floor.
+- Archive the reviewed VRM, spec, full QA reports and boards, Stage 4 MP4 and sheets, and the Input-vs-Final comparison when available.
