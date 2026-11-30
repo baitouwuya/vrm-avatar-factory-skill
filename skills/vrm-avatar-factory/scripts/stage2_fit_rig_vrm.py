@@ -6657,8 +6657,10 @@ def make_secondary_chains(armature, names, module_objects, spec):
                         cp_all = hp_w[all_v]
                         cz0, cz1 = float(cp_all[:, 2].min()), float(cp_all[:, 2].max())
                         dz_c = cz1 - cz0
-                        # Must be a genuine hanging chain / dangling ornament (multiple beads/charms or tall vertical drop >= 6.5cm)
-                        if dz_c >= float(ho_cfg.get("min_drop_m", 0.065)) and (len(sub_list) >= 3 or len(all_v) >= 90):
+                        # Must be a genuine multi-bead/charm jewelry chain (not 2-3 stray thin hair wisps on plain bob hair!)
+                        min_subs = int(ho_cfg.get("min_sub_islands", 5))
+                        med_aspect = float(np.median([(s["z1"] - s["z0"]) / max(s["x1"] - s["x0"], s["y1"] - s["y0"], 1e-4) for s in sub_list]))
+                        if dz_c >= float(ho_cfg.get("min_drop_m", 0.065)) and len(sub_list) >= min_subs and med_aspect <= 2.8:
                             ho_clusters.append({
                                 "sub_islands": sub_list,
                                 "verts": all_v,
@@ -11943,6 +11945,17 @@ def main():
         sb.springs.clear()
         sb.collider_groups.clear()
         sb.colliders.clear()
+    else:
+        # Sanitize inherited reoutfit springs whose legacy gravity_dir was accidentally stored in glTF [0,-1,0] (Blender Y-axis)!
+        sanitized_grav = 0
+        for sp_ex in sb.springs:
+            for jt_ex in sp_ex.joints:
+                gd_ex = tuple(float(v) for v in jt_ex.gravity_dir)
+                if abs(gd_ex[2]) < 0.35 and abs(gd_ex[1]) > 0.75:
+                    jt_ex.gravity_dir = (0.0, 0.0, -1.0)
+                    sanitized_grav += 1
+        if sanitized_grav:
+            log(f"sanitized {sanitized_grav} inherited spring joints from legacy horizontal gravity -> Blender Z-down (0,0,-1)")
 
     anatomy_scale = max(base_hi.z - base_lo.z, 0.1)
     outfit_spec = next((m for m in spec.get("modules", []) if m.get("name") == "outfit_body"), {})
