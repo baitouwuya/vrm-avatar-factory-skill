@@ -10131,10 +10131,10 @@ def _split_exposed_skin_faces(
     neck_z = float(anat["neck_z"])
     neck_to_head = float(anat["neck_to_head"])
 
-    # Universal full-body anatomical Z range by default (backward-compatible with legacy explicit leg_z_lo_m/leg_z_hi_m)
+    # Universal full-body anatomical Z range by default, while honoring explicit leg_z_lo_m/leg_z_hi_m unless all_body_zones=True!
     use_legacy_leg_only = (
         ("leg_z_lo_m" in skin_h or "leg_z_hi_m" in skin_h)
-        and skin_h.get("all_body_zones") is False
+        and not bool(skin_h.get("all_body_zones", False))
     )
     if use_legacy_leg_only:
         z_lo = float(skin_h.get("leg_z_lo_m", ankle_z + 0.35 * anat["shin_len"]))
@@ -10145,7 +10145,10 @@ def _split_exposed_skin_faces(
 
     max_d = float(skin_h.get("skin_max_body_dist_m", 0.020 * h_scale))
     max_s = float(skin_h.get("skin_max_body_sdist_m", 0.015 * h_scale))
-    min_s = float(skin_h.get("skin_min_body_sdist_m", -0.012 * h_scale))
+    # Stylized anime/Chibi bare legs can sit 1.5–4.5cm slimmer (negative sd) than VRoid's hidden Body thighs;
+    # NEVER clip bare skin at -1.2cm (which carves a sharp two-tone Cloth-vs-Skin patch down the front of thighs!).
+    min_s = float(skin_h.get("skin_min_body_sdist_m", -0.048 * h_scale))
+    bvh_search_r = max(max_d, abs(min_s) + 0.005)
     tol_gr = float(skin_h.get("skin_tol_gr", 0.13))
     tol_br = float(skin_h.get("skin_tol_br", 0.17))
     tol_rgb = float(skin_h.get("skin_tol_rgb", 0.28))
@@ -10156,6 +10159,7 @@ def _split_exposed_skin_faces(
     ref_br = ref_b / max(ref_r, 1e-4)
     ref_lum = 0.299 * ref_r + 0.587 * ref_g + 0.114 * ref_b
     ref_warmth = ref_r - ref_b
+    ref_sat = (max(ref_r, ref_g, ref_b) - min(ref_r, ref_g, ref_b)) / max(ref_r, ref_g, ref_b, 1e-4)
 
     buf = np.empty(w * h * 4, dtype=np.float32)
     base_img.pixels.foreach_get(buf)
@@ -10177,10 +10181,12 @@ def _split_exposed_skin_faces(
             continue
         if body_bvh is not None:
             ctr_v = Vector((float(ctr_arr[0]), float(ctr_arr[1]), cz))
-            loc, nrm, _, dist = body_bvh.find_nearest(ctr_v, max_d)
-            if loc is None or dist > max_d:
+            loc, nrm, _, dist = body_bvh.find_nearest(ctr_v, bvh_search_r)
+            if loc is None:
                 continue
             sd = float((ctr_v - loc).dot(nrm))
+            if sd > 0.0 and dist > max_d:
+                continue
             if not (min_s <= sd <= max_s):
                 continue
             poly_sdist[pi] = sd
@@ -10199,10 +10205,13 @@ def _split_exposed_skin_faces(
         lum_p = 0.299 * r_v + 0.587 * g_v + 0.114 * b_v
         if lum_p < max(0.24, ref_lum * 0.55):
             continue
-        # Reject cool/neutral white/grey cloth and metallic gold trim
+        # Reject cool/neutral white/grey/warm-beige fleece cloth and metallic gold trim
         if b_v > r_v + 0.015:
             continue
-        if ref_warmth > 0.04 and (r_v - b_v) < max(0.035, 0.35 * ref_warmth):
+        if ref_warmth > 0.04 and (r_v - b_v) < max(0.050, 0.45 * ref_warmth):
+            continue
+        sat_p = (max(r_v, g_v, b_v) - min(r_v, g_v, b_v)) / max(r_v, g_v, b_v, 1e-4)
+        if ref_sat > 0.08 and sat_p < max(0.085, 0.50 * ref_sat):
             continue
         if (min(r_v, g_v) - b_v) >= 0.15 and (b_v / max(r_v, 1e-4)) <= 0.54:
             continue
