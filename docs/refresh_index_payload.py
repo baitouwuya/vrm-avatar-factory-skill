@@ -467,7 +467,7 @@ def refresh_visible_metadata(page: str, ui: dict, script_count: int, image_count
         "deep-dives": len(ui["deep_dives"]), "recipes": len(ui["recipes"]), "gallery": image_count,
         "tools": len(ui["required_tools"]), "script-vault": script_count,
     }.items():
-        chrome, matches = re.subn(rf'(href="#{anchor}"><span>[^<]+</span><span class="toc-count">)\d+',
+        chrome, matches = re.subn(rf'(href="#{anchor}"><span>.*?</span><span class="toc-count">)\d+',
                                   lambda m: m[1] + str(count), chrome)
         if matches != 1:
             raise ValueError(f"Expected one table-of-contents count for {anchor}")
