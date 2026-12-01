@@ -112,7 +112,7 @@ python skills/vrm-avatar-factory/scripts/env_check.py
 
 ## 交互式离线工程手册
 
-本仓库内置单文件交互式手册 [`docs/index.html`](./docs/index.html)，包含流程图、全套文档阅读包、可视化案例与带 SHA-256 校验的脚本下载库：
+本仓库内置单文件交互式手册 [`docs/index.html`](./docs/index.html)，包含 Distill 风格工程参考、11 节点并发拓扑图、全套文档阅读包、可视化案例，以及**100% 离线一键下载完整 Skill 安装包（`vrm-avatar-factory-skill.zip`，含全部 39 个规范文件，解压即用）**：
 
 - **本地离线查看**：直接用浏览器双击打开 [`docs/index.html`](./docs/index.html)（零网络、零本地服务依赖）。
 - **在线访问**：通过 GitHub Pages 访问 [https://baitouwuya.github.io/vrm-avatar-factory-skill/](https://baitouwuya.github.io/vrm-avatar-factory-skill/)。

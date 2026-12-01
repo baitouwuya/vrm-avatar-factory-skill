@@ -112,7 +112,7 @@ See [01-stage-playbook.md](./skills/vrm-avatar-factory/references/01-stage-playb
 
 ## Interactive Offline Playbook
 
-[`docs/index.html`](./docs/index.html) is a self-contained HTML engineering playbook bundling the workflow graph, full reading packs, visual galleries, and downloadable scripts with SHA-256 hashes:
+[`docs/index.html`](./docs/index.html) is a self-contained Distill-style offline playbook bundling the 11-node concurrent DAG, full reading packs, visual galleries, and **1-click 100% offline download of the complete 39-file Skill package (`vrm-avatar-factory-skill.zip`, ready to unzip into any agent's `skills/` directory)**:
 
 - **Local Offline Viewing**: Open [`docs/index.html`](./docs/index.html) directly in any browser (zero internet or server required).
 - **Online via GitHub Pages**: [https://baitouwuya.github.io/vrm-avatar-factory-skill/](https://baitouwuya.github.io/vrm-avatar-factory-skill/).

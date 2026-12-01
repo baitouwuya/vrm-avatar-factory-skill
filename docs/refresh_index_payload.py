@@ -24,6 +24,9 @@ import textwrap
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "skills" / "vrm-avatar-factory"
+REPO_URL = "https://github.com/baitouwuya/vrm-avatar-factory-skill"
+PAGES_URL = "https://baitouwuya.github.io/vrm-avatar-factory-skill/"
+PLAYBOOK_VERSION = "v1.3.0"
 QA_DOC = "references/02-invariants-and-qa-gates.md"
 PLAYBOOK = "references/01-stage-playbook.md"
 RECIPES = "references/03-recipes-and-specs.md"
@@ -38,7 +41,8 @@ LAYER_IDS = {
     "l0": "agent-reading-map", "l1": "agent-knowledge-pack",
     "l2a": "agent-l2-pitfalls-qa", "l2b": "agent-l2-recipes-tools",
     "l3": "agent-l3-deep-dives", "manifest": "agent-manifest",
-    "ui": "ui-domain-json", "scripts": "bundled-scripts-json", "images": "bundled-images-json",
+    "ui": "ui-domain-json", "scripts": "bundled-scripts-json",
+    "skill_extras": "bundled-skill-extras-json", "images": "bundled-images-json",
 }
 STAGE_CATEGORIES = {
     "Shared": "Core / Shared", "Stage 0": "Stage 0 · Base & Ref",
@@ -72,11 +76,12 @@ JSON_FENCE = re.compile(r"^```json[ \t]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.D
 EXTRACT = '''import base64, json, re, sys
 from pathlib import Path
 page = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/index.html").read_text(encoding="utf-8")
-block = re.search(r'^<script type="application/json" id="bundled-scripts-json">(.*?)^</' r'script>', page, re.M | re.S)
-for script in json.loads(block[1]):
-    path = Path("extracted") / script["rel_path"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(base64.b64decode(script["base64_utf8"]))'''
+for bid, key in (("bundled-scripts-json", "base64_utf8"), ("bundled-skill-extras-json", "base64")):
+    block = re.search(rf'^<script type="application/json" id="{bid}">(.*?)^</' r'script>', page, re.M | re.S)
+    for item in json.loads(block[1]):
+        path = Path("vrm-avatar-factory") / item["rel_path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(base64.b64decode(item[key]))'''
 
 
 def sha256(data: bytes) -> str:
@@ -433,16 +438,20 @@ def measure(page: str, dives: list[dict]) -> dict:
                                for row, start, end in zip(dives, starts, ends)})
 
 
-def reading_map(layout: dict, dives: list[dict], script_count: int, image_count: int) -> str:
+def reading_map(layout: dict, dives: list[dict], script_count: int, image_count: int, manifest: dict) -> str:
+    short_sha = manifest["source_sha256"][:12]
     header = ["# [L0] Progressive reading map", "",
-              f"The page embeds {script_count} scripts and {image_count} comparison images.",
+              f"Playbook version: `{PLAYBOOK_VERSION}` (schema `{manifest['schema_version']}`, snapshot `{short_sha}`, updated `{manifest['generated_at']}`).",
+              f"Upstream repository: {REPO_URL} · Live playbook: {PAGES_URL}",
+              f"The page embeds {script_count} scripts, {manifest['file_count']} canonical skill files, and {image_count} comparison images.",
               f"Stop reading at line L{layout['stop_reading_at_line']:04d} for the agent reference.", "",
               "| Layer | HTML ID | Exact lines | Size | Content |", "| --- | --- | --- | ---: | --- |"]
     labels = {
         "l0": ("L0", "Reading routes"), "l1": ("L1", "Skill routing guide"),
         "l2a": ("L2-A", "QA gates and diagnosis"), "l2b": ("L2-B", "Stage playbook, specs and tools"),
         "l3": ("L3", "Symptom-triggered guides"), "manifest": ("JSON", "Source and verification manifest"),
-        "ui": ("Skip", "Browser metadata"), "scripts": ("Skip", "Script downloads"), "images": ("Skip", "Gallery"),
+        "ui": ("Skip", "Browser metadata"), "scripts": ("Skip", "Script downloads"),
+        "skill_extras": ("Skip", "Companion skill docs, configs & assets"), "images": ("Skip", "Gallery"),
     }
     for key, (label, purpose) in labels.items():
         row = layout["layers"][key]
@@ -458,10 +467,21 @@ def reading_map(layout: dict, dives: list[dict], script_count: int, image_count:
     return markdown_body("\n".join(header))
 
 
-def refresh_visible_metadata(page: str, ui: dict, script_count: int, image_count: int) -> str:
+def refresh_visible_metadata(page: str, ui: dict, script_count: int, image_count: int, manifest: dict) -> str:
     tags = blocks(page)
     start, end = tags["manifest"].end(), tags["ui"].start()
     chrome = page[start:end]
+    short_sha = manifest["source_sha256"][:12]
+    build_date = manifest["generated_at"][:10]
+    for elem_id, val in (
+        ("html-version-badge", f"Distill · {PLAYBOOK_VERSION}"),
+        ("toc-version-label", PLAYBOOK_VERSION),
+        ("provenance-version", PLAYBOOK_VERSION),
+        ("provenance-hash", short_sha),
+        ("provenance-date", build_date),
+    ):
+        chrome = re.sub(rf'(<(?:span|code|strong)[^>]*id="{elem_id}"[^>]*>)[^<]*(</(?:span|code|strong)>)',
+                        lambda m, v=val: m[1] + v + m[2], chrome)
     for anchor, count in {
         "invariants": len(ui["invariants"]), "pipeline": len(ui["stages"]), "pitfalls": len(ui["pitfalls"]),
         "deep-dives": len(ui["deep_dives"]), "recipes": len(ui["recipes"]), "gallery": image_count,
@@ -535,7 +555,9 @@ def build_manifest(previous: dict, ui: dict, docs: dict[str, str], files: list[d
     fast_path.update(reference=PLAYBOOK,
                      golden_rules=[plain(line) for line in playbook_outline.splitlines() if line.startswith(("- ", "> "))])
     manifest.update(
-        schema_version="1.3.0", generated_at=generated_at, source_sha256=snapshot,
+        schema_version="1.3.0", playbook_version=PLAYBOOK_VERSION,
+        repository=REPO_URL, pages_url=PAGES_URL,
+        generated_at=generated_at, source_sha256=snapshot,
         source_root="skills/vrm-avatar-factory", file_count=len(files), file_index=files,
         high_contrast_qa_trinity=qa_trinity, fast_path_playbook=fast_path,
         stages=pick(ui["stages"], old_stage_keys), invariants=pick(ui["invariants"], old_invariant_keys),
@@ -549,6 +571,20 @@ def build_manifest(previous: dict, ui: dict, docs: dict[str, str], files: list[d
     return manifest
 
 
+def skill_extra_rows(sources: dict[str, bytes]) -> list[dict]:
+    rows = []
+    for name, data in sources.items():
+        if name.startswith("scripts/"):
+            continue
+        rows.append({
+            "rel_path": name,
+            "bytes": len(data),
+            "sha256": sha256(data),
+            "base64": base64.b64encode(data).decode("ascii"),
+        })
+    return rows
+
+
 def refresh(page: str, source_root: Path = SKILL) -> tuple[str, dict]:
     tags = blocks(page)
     previous = json.loads(tags["manifest"]["body"])
@@ -558,20 +594,21 @@ def refresh(page: str, source_root: Path = SKILL) -> tuple[str, dict]:
     docs = {name: data.decode("utf-8-sig").replace("\r\n", "\n") for name, data in sources.items()
             if name.endswith(".md")}
     scripts = script_rows(sources)
+    skill_extras = skill_extra_rows(sources)
     ui = refresh_ui(ui, docs, sources, scripts)
     files = [file_row(name, data) for name, data in sources.items()]
     manifest = build_manifest(previous, ui, docs, files, images, newest)
     dives = ui["deep_dives"]
     bodies = make_packs(docs, sources, dives, scripts)
-    bodies.update(ui=json_body(ui), scripts=json_body(scripts), l0="")
-    page = refresh_visible_metadata(page, ui, len(scripts), len(images))
+    bodies.update(ui=json_body(ui), scripts=json_body(scripts), skill_extras=json_body(skill_extras), l0="")
+    page = refresh_visible_metadata(page, ui, len(scripts), len(images), manifest)
     baseline = replace_bodies(page, bodies)
     # The map describes its own bytes and the manifest's lines. Iterate to a stable layout.
     layout = measure(baseline, dives)
     for _ in range(12):
         manifest["ai_reading_map"] = layout
         result = replace_bodies(baseline, {
-            "manifest": json_body(manifest, indent=2), "l0": reading_map(layout, dives, len(scripts), len(images)),
+            "manifest": json_body(manifest, indent=2), "l0": reading_map(layout, dives, len(scripts), len(images), manifest),
         })
         measured = measure(result, dives)
         if measured == layout:
