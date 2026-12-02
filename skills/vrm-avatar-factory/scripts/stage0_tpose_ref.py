@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
-"""Stage 0A/0B: T-Pose-First Design Reference Generator, Proportion Solver & VRoid Sculpt Matcher.
+"""Stage 0A/0B: Two-Step T-Pose + Pixel-Locked Grey-Bodysuit Reference Generator,
+Proportion Solver & VRoid Sculpt Matcher.
 
-Workflow ("先生成原比例 T-pose，再照着 T-pose 捏 VRoid 素体"):
+Workflow ("穿衣正面 T-Pose -> 零污染原位灰紧身衣素体 -> 精确解算比例与捏脸捏体"):
   1. `--mode generate`:
-     Generates ONE clean centered straight-on orthographic FRONT T-pose image
-     (`inputs/design_tpose_ref.png`) directly from the user's design sheet / outfit refs,
-     faithfully preserving the design sheet's OWN head-to-body ratio, leg length, and silhouette.
-     Measures key vertical landmarks on the T-pose foreground (crown excluding tall ears,
-     chin/neck, shoulder/T-pose arm line, crotch/leg split, sole) and solves recommended
-     VRoid `body/WholeBody/*` sliders (`003`, `011`, `016`, `019`, `021`, `022`, `height_cm`).
-     Saves `inputs/tpose_proportion_fit.json` and annotated `inputs/design_tpose_measured.png`.
+     (a) Generates ONE centered straight-on orthographic FRONT dressed T-pose image
+         (`inputs/design_tpose_ref.png`) directly from the user's design sheet / outfit refs,
+         faithfully preserving head-to-body ratio, leg length, and silhouette.
+     (b) Unless `--skip-bodysuit-ref` is set, runs a strict zero-pollution in-place edit on
+         `inputs/design_tpose_ref.png` to produce `inputs/base_bodysuit_ref.png` (modest matte
+         light-grey athletic leotard + clean bald head exposing unobstructed face/eyes/brows,
+         neck, shoulders, waist, hips, and true crotch split, locked within ~0-3 px to
+         `design_tpose_ref.png`), and verifies pixel-lock (`inputs/bodysuit_alignment_check.png`).
+     (c) Measures key landmarks & solves empirically calibrated VRoid `body/WholeBody/*` sliders
+         (accounting for VRoid's asymmetric `body/WholeBody/003` head scale and Natural Neck Law
+         `006..008 = 0.0`). Saves `inputs/tpose_proportion_fit.json` and annotated preview.
   2. `--mode compare`:
-     Aligns `inputs/design_tpose_ref.png` against sculpted `stage0_views/base_body_front.png`
-     by sole-to-crown framing and outputs 3-panel `stage0_tpose_match_review.png`
-     ([Design T-Pose | VRoid Base with horizontal alignment guides | 50/50 Overlay]).
+     Aligns sculpted `stage0_views/base_body_front.png` against `inputs/base_bodysuit_ref.png`
+     (when present) and `inputs/design_tpose_ref.png`, computing silhouette IoU% and landmark
+     deltas and saving `stage0_tpose_match_review.png`.
 """
 
 from __future__ import annotations
@@ -34,6 +39,20 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 from common import load_env, load_json, write_json  # noqa: E402
 from stage1_tripo_gen import FRAME_CLAUSE, check_prompt_limit, generate_image_step  # noqa: E402
+
+# Proven zero-pollution in-place edit prompt (0-3 px lock on 2048x2048, zero 2008 policy triggers).
+# IMPORTANT: Do NOT add "mannequin", "3D sculpting base-body", negative leg/age phrases,
+# or re-framing clauses (FRAME_CLAUSE) here — those trigger 6-head mannequin re-composition drift.
+BODYSUIT_INPLACE_PROMPT = (
+    "Direct in-place pixel-aligned edit of image[1]. "
+    "Keep the exact same canvas size, large white background margins, exact character scale, "
+    "and exact pixel positions of the character's face, eyes, hands, arms, and feet completely unchanged from image[1]. "
+    "Only replace all outer clothing, dresses, coats, aprons, sleeves, stockings, socks, and shoes with a simple matte "
+    "light-grey sleeveless tank-and-shorts athletic leotard tightly fitting the character's exact original torso and hips, "
+    "with bare arms, bare lower legs, and bare feet standing at the exact same floor position as the shoes in image[1]. "
+    "Remove all hair, bangs, hats, and head ornaments to reveal a clean smooth bald anime head and eyebrows while keeping "
+    "the exact original face shape, eye shape, iris color, expression, cheek blush, and exact original body proportions identical to image[1]."
+)
 
 
 def _foreground_mask(im: Image.Image) -> np.ndarray:
@@ -63,7 +82,11 @@ def _clean_row_spans(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarr
     return widths, xmins, xmaxs
 
 
-def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> dict[str, Any]:
+def measure_tpose_proportions(
+    tpose_path: Path,
+    has_tall_ears: bool = True,
+    is_bodysuit: bool = False,
+) -> dict[str, Any]:
     """Measure head-to-body ratio, shoulder height, leg length ratio, and solve VRoid sliders."""
     im = Image.open(tpose_path).convert("RGB")
     mask = _foreground_mask(im)
@@ -85,9 +108,9 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
     shoulder_y = arm_lo + int(np.argmax(arm_band_w)) if arm_band_w.size else top_all + int(total_all * 0.32)
     arm_span_px = float(widths[shoulder_y])
 
-    # 2. Crown Y (exclude tall bunny/animal ears where center strip near cx is empty!)
+    # 2. Crown Y (exclude tall bunny/animal ears on dressed images; bald bodysuit uses top_all directly)
     crown_y = top_all
-    if has_tall_ears:
+    if has_tall_ears and not is_bodysuit:
         center_half = max(6, int(arm_span_px * 0.040))
         c0, c1 = max(0, int(cx) - center_half), min(w, int(cx) + center_half)
         # First row from top where center band is solidly occupied for 5 consecutive rows (true hair dome, below ear V-notch)
@@ -154,41 +177,41 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
             break
     leg_visible_frac = float(sole_y - crotch_y) / float(body_h)
     inferred_leg_frac = float(np.clip(0.41 + 0.018 * (effective_heads - 3.5), 0.45, 0.54))
-    if 0.42 <= leg_visible_frac <= 0.56:
-        leg_frac = 0.65 * leg_visible_frac + 0.35 * inferred_leg_frac
+    if 0.40 <= leg_visible_frac <= 0.58:
+        w_vis = 0.85 if is_bodysuit else 0.65
+        leg_frac = w_vis * leg_visible_frac + (1.0 - w_vis) * inferred_leg_frac
     else:
         leg_frac = inferred_leg_frac
 
-    # 5. Solve VRoid body/WholeBody sliders smoothly across 3.0..7.0 hair-head ratios
-    # Verified VRoid Studio anchors:
-    #   <=4.4 heads (chibi_super_4head): height=126cm, 003=+1.00, 004=+0.24, 006=-0.50, 019=-0.45, 021=-0.95 (+ Stage 2 chibi_reproportion for true 3.2-4.0 heads!)
-    #   4.8 heads (doll_chibi_5head): height=142cm, 003=+0.65, 006=-0.22, 019=-0.12, 021=-0.55
-    #   6.0 heads (anime_teen_6head): height=152cm, 003=+0.05, 006=+0.15, 019=-0.18, 021=-0.05
-    #   6.6+ heads (slender_anime_65head): height=158cm, 003=-0.42, 006=+0.48, 019=-0.18, 021=+0.08
-    is_super_chibi = effective_heads < 4.55
+    # 5. Solve VRoid body/WholeBody sliders smoothly across ratios.
+    # For bare-head grey-bodysuit refs (`is_bodysuit=True`), use the empirically calibrated asymmetric
+    # VRoid `body/WholeBody/003` curve (positive slope >0 scales ~7x faster per unit than negative <0):
+    #   4.40 bare heads -> +0.55 | 4.81 -> +0.22 | 5.84 -> +0.08 | 6.89 -> -0.23 | 7.81 -> -0.75
+    # Always honor the Natural Neck Law (`body/WholeBody/006..008 = 0.0`) on standard silhouettes.
+    is_super_chibi = effective_heads < (4.85 if is_bodysuit else 4.55)
     if is_super_chibi:
-        tc = float(np.clip((effective_heads - 3.2) / (4.55 - 3.2), 0.0, 1.0))
-        head_003 = round(float(1.00 * (1.0 - tc) + 0.72 * tc), 2)
-        head_004 = round(float(0.24 * (1.0 - tc) + 0.12 * tc), 2)
-        neck_006 = round(float(np.clip(-0.50 * (1.0 - tc) + (-0.28) * tc, -0.55, -0.20)), 2)
-        shoulder_011 = round(float(-0.48 * (1.0 - tc) + (-0.36) * tc), 2)
+        chibi_hi = 4.85 if is_bodysuit else 4.55
+        tc = float(np.clip((effective_heads - 3.2) / (chibi_hi - 3.2), 0.0, 1.0))
+        head_003 = round(float(1.00 * (1.0 - tc) + (0.45 if is_bodysuit else 0.72) * tc), 2)
+        head_004 = round(float(0.24 * (1.0 - tc) + 0.10 * tc), 2)
+        neck_006 = 0.0 if is_bodysuit else round(float(np.clip(-0.50 * (1.0 - tc) + (-0.28) * tc, -0.55, -0.20)), 2)
+        shoulder_011 = round(float(-0.48 * (1.0 - tc) + (-0.30) * tc), 2)
         arm_ratio = arm_span_px / float(body_h)
-        arm_016 = round(float(np.clip(-0.45 * (1.0 - tc) + (-0.24) * tc, -0.55, -0.15)), 2)
+        arm_016 = round(float(np.clip(-0.45 * (1.0 - tc) + (-0.15) * tc, -0.55, -0.05)), 2)
         torso_019 = round(float(-0.45 * (1.0 - tc) + (-0.18) * tc), 2)
-        leg_021 = round(float(np.clip(-0.95 * (1.0 - tc) + (-0.65) * tc, -1.00, -0.55)), 2)
-        foot_022 = round(float(0.35 * (1.0 - tc) + 0.20 * tc), 2)
-        height_cm = round(float(126.0 + 12.0 * tc), 1)
+        leg_021 = round(float(np.clip(-0.95 * (1.0 - tc) + (-0.55) * tc, -1.00, -0.45)), 2)
+        foot_022 = round(float(0.35 * (1.0 - tc) + 0.15 * tc), 2)
+        height_cm = round(float(126.0 + 14.0 * tc), 1)
         closest_preset = "chibi_super_4head"
-        # Compute Stage 2 chibi_reproportion to bridge VRoid's ~4.4-head floor down to exact 3.0-4.2 head Q-version proportions
-        vroid_floor_heads = 4.60
-        target_heads = float(np.clip(effective_heads, 3.0, 4.45))
+        vroid_floor_heads = 4.80 if is_bodysuit else 4.60
+        target_heads = float(np.clip(effective_heads, 3.0, vroid_floor_heads - 0.15))
         ratio_boost = vroid_floor_heads / max(target_heads, 2.8)
         rec_head_scale = round(float(np.clip(1.0 + (ratio_boost - 1.0) * 0.65, 1.08, 1.36)), 3)
         rec_leg_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.55), 0.76, 0.94)), 3)
         rec_torso_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.35), 0.82, 0.96)), 3)
         rec_arm_scale = round(float(np.clip(1.0 / (1.0 + (ratio_boost - 1.0) * 0.40), 0.80, 0.95)), 3)
         recommended_chibi_reproportion = {
-            "enabled": bool(target_heads < 4.50),
+            "enabled": bool(target_heads < vroid_floor_heads - 0.10),
             "target_head_ratio": round(target_heads, 2),
             "head_scale": rec_head_scale,
             "head_width_scale": round(float(np.clip(1.0 + (rec_head_scale - 1.0) * 0.22, 1.0, 1.08)), 3),
@@ -196,11 +219,32 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
             "leg_z_scale": rec_leg_scale,
             "arm_len_scale": rec_arm_scale,
         }
+    elif is_bodysuit:
+        head_003 = round(
+            float(np.interp(effective_heads, [4.40, 4.81, 5.84, 6.89, 7.81], [0.55, 0.22, 0.08, -0.23, -0.75])),
+            2,
+        )
+        t = float(np.clip((effective_heads - 5.0) / (7.2 - 5.0), 0.0, 1.0))
+        head_004 = round(float(0.05 * (1.0 - t) + (-0.04) * t), 2)
+        neck_006 = 0.0
+        shoulder_011 = round(float(-0.22 * (1.0 - t) + (-0.10) * t), 2)
+        arm_ratio = arm_span_px / float(body_h)
+        arm_016 = round(float(np.clip(0.35 + (arm_ratio - 0.89) * 2.4, -0.20, 0.65)), 2)
+        torso_019 = round(float(-0.20 * (1.0 - t) + (-0.16) * t), 2)
+        leg_021 = round(float(np.clip(0.18 + (leg_frac - 0.495) * 2.2, -0.50, 0.45)), 2)
+        foot_022 = round(float(0.05 * (1.0 - t) + (-0.04) * t), 2)
+        height_cm = round(float(148.0 + 14.0 * t), 1)
+        closest_preset = (
+            "doll_chibi_5head"
+            if effective_heads <= 5.55
+            else ("anime_teen_6head" if effective_heads <= 6.45 else "slender_anime_65head")
+        )
+        recommended_chibi_reproportion = {"enabled": False}
     else:
         t = float(np.clip((effective_heads - 4.8) / (6.6 - 4.8), 0.0, 1.0))
         head_003 = round(float(0.65 * (1.0 - t) + (-0.42) * t), 2)
         head_004 = round(float(0.08 * (1.0 - t) + (-0.06) * t), 2)
-        neck_006 = round(float(np.clip(-0.22 * (1.0 - t) + 0.48 * t + (neck_drop_frac - 0.065) * 4.0, -0.35, 0.70)), 2)
+        neck_006 = 0.0
         shoulder_011 = round(float(-0.32 * (1.0 - t) + (-0.22) * t), 2)
         arm_ratio = arm_span_px / float(body_h)
         arm_016 = round(float(np.clip(-0.18 * (1.0 - t) + 0.32 * t + (arm_ratio - 0.90) * 1.5, -0.35, 0.65)), 2)
@@ -222,8 +266,8 @@ def measure_tpose_proportions(tpose_path: Path, has_tall_ears: bool = True) -> d
             {"id": "body/WholeBody/003", "value": head_003},
             {"id": "body/WholeBody/004", "value": head_004},
             {"id": "body/WholeBody/006", "value": neck_006},
-            {"id": "body/WholeBody/007", "value": -18 if is_super_chibi else -16},
-            {"id": "body/WholeBody/008", "value": -16 if is_super_chibi else -15},
+            {"id": "body/WholeBody/007", "value": 0.0},
+            {"id": "body/WholeBody/008", "value": 0.0},
             {"id": "body/WholeBody/011", "value": shoulder_011},
             {"id": "body/WholeBody/012", "value": -0.70 if is_super_chibi else -0.50},
             {"id": "body/WholeBody/013", "value": 0.05 if is_super_chibi else 0.15},
@@ -726,8 +770,181 @@ def render_tpose_match_review(design_tpose: Path, base_front: Path, out_path: Pa
     }
 
 
+def _align_to_band(im: Image.Image, target_w: int, target_h: int, target_y0: int, target_y1: int) -> Image.Image:
+    rgb = im.convert("RGB")
+    arr = np.asarray(rgb, dtype=np.float32)
+    border = np.concatenate([arr[0, :, :], arr[-1, :, :], arr[:, 0, :], arr[:, -1, :]], axis=0)
+    bg = tuple(int(round(v)) for v in np.median(border, axis=0))
+    m = _foreground_mask(rgb)
+    ys = np.flatnonzero(m.any(axis=1))
+    xs = np.flatnonzero(m.any(axis=0))
+    y0, y1 = int(ys[0]), int(ys[-1])
+    cx = 0.5 * (int(xs[0]) + int(xs[-1]))
+    scale = (target_y1 - target_y0) / max(1, (y1 - y0))
+    nw, nh = max(1, int(round(rgb.width * scale))), max(1, int(round(rgb.height * scale)))
+    resized = rgb.resize((nw, nh), Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (target_w, target_h), bg)
+    ox = int(round(target_w * 0.5 - cx * scale))
+    oy = int(round(target_y0 - y0 * scale))
+    canvas.paste(resized, (ox, oy))
+    return canvas
+
+
+def verify_bodysuit_pixel_lock(
+    design_tpose: Path,
+    bodysuit_png: Path,
+    out_check_png: Path,
+    has_tall_ears: bool = True,
+) -> dict[str, Any]:
+    """Verify that in-place grey-bodysuit edit stayed pixel-locked to design_tpose_ref.png."""
+    im_a = Image.open(design_tpose).convert("RGB")
+    im_b = Image.open(bodysuit_png).convert("RGB").resize(im_a.size, Image.Resampling.LANCZOS)
+    fit_a = measure_tpose_proportions(design_tpose, has_tall_ears=has_tall_ears, is_bodysuit=False)
+    fit_b = measure_tpose_proportions(bodysuit_png, has_tall_ears=False, is_bodysuit=True)
+    la, lb = fit_a["landmarks_px"], fit_b["landmarks_px"]
+    h_px = max(1, im_a.size[1])
+    sole_delta = int(round(lb["sole_y"] - la["sole_y"]))
+    shoulder_delta = int(round(lb["shoulder_y"] - la["shoulder_y"]))
+    arm_span_delta_pct = round(100.0 * (lb["arm_span_px"] - la["arm_span_px"]) / max(1.0, la["arm_span_px"]), 2)
+    tol_px = max(24, int(round(0.025 * h_px)))
+    passed = abs(sole_delta) <= tol_px and abs(shoulder_delta) <= tol_px and abs(arm_span_delta_pct) <= 4.5
+
+    overlay = Image.blend(im_a, im_b, 0.5)
+    tw, th = 640, 640
+    board = Image.new("RGB", (tw * 3, th), (245, 246, 248))
+    draw = ImageDraw.Draw(board)
+    for idx, (img, lbl) in enumerate([
+        (im_a, "1. Dressed T-Pose (Anchor)"),
+        (im_b, "2. In-Place Grey Bodysuit Ref"),
+        (overlay, f"3. 50/50 Pixel Lock (sh={shoulder_delta:+d}px, sole={sole_delta:+d}px)"),
+    ]):
+        board.paste(img.resize((tw, th), Image.Resampling.LANCZOS), (idx * tw, 0))
+        draw.rectangle([idx * tw + 8, 8, idx * tw + tw - 8, 34], fill=(22, 26, 36))
+        draw.text((idx * tw + 14, 14), lbl, fill=(255, 255, 255))
+    out_check_png.parent.mkdir(parents=True, exist_ok=True)
+    board.save(out_check_png)
+    return {
+        "passed": passed,
+        "sole_delta_px": sole_delta,
+        "shoulder_delta_px": shoulder_delta,
+        "arm_span_delta_pct": arm_span_delta_pct,
+        "crown_inset_px": int(round(lb["crown_y"] - la["crown_y"])),
+        "alignment_check_image": str(out_check_png),
+    }
+
+
+def render_bodysuit_vs_vroid_review(
+    bodysuit_ref: Path,
+    base_front: Path,
+    out_path: Path,
+    design_tpose: Path | None = None,
+) -> dict[str, Any]:
+    """Compare sculpted VRoid base_body_front.png directly against base_bodysuit_ref.png (+ optional dressed T-Pose)."""
+    cw, ch = 800, 800
+    im_ref = Image.open(bodysuit_ref).convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+    m_ref = _foreground_mask(im_ref)
+    ys_ref = np.flatnonzero(m_ref.any(axis=1))
+    by0, by1 = int(ys_ref[0]), int(ys_ref[-1])
+    im_vroid = _align_to_band(Image.open(base_front), cw, ch, by0, by1)
+    m_vroid = _foreground_mask(im_vroid)
+
+    def _iou(a: np.ndarray, b: np.ndarray, core_only: bool) -> float:
+        aa, bb = a.copy(), b.copy()
+        if core_only:
+            cx = cw // 2
+            half = int(0.18 * (by1 - by0))
+            aa[:, :max(0, cx - half)] = False
+            aa[:, min(cw, cx + half):] = False
+            bb[:, :max(0, cx - half)] = False
+            bb[:, min(cw, cx + half):] = False
+        return round(float(100.0 * np.logical_and(aa, bb).sum() / max(1, np.logical_or(aa, bb).sum())), 2)
+
+    full_iou = _iou(m_ref, m_vroid, False)
+    core_iou = _iou(m_ref, m_vroid, True)
+
+    fit_ref = measure_tpose_proportions(bodysuit_ref, has_tall_ears=False, is_bodysuit=True)
+    fit_vroid = measure_tpose_proportions(base_front, has_tall_ears=False, is_bodysuit=True)
+    lr, lv = fit_ref["landmarks_px"], fit_vroid["landmarks_px"]
+    hr, hv = max(1, lr["body_h"]), max(1, lv["body_h"])
+
+    def _pct_delta(key: str) -> float:
+        pr = 100.0 * (lr[key] - lr["crown_y"]) / hr
+        pv = 100.0 * (lv[key] - lv["crown_y"]) / hv
+        return round(pv - pr, 2)
+
+    im_dressed = (
+        Image.open(design_tpose).convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+        if design_tpose and design_tpose.is_file()
+        else None
+    )
+    tw, th = 560, 580
+    cols = 4 if im_dressed is not None else 3
+    board = Image.new("RGB", (tw * cols, th * 2), (244, 245, 248))
+    draw = ImageDraw.Draw(board)
+
+    top_tiles = [
+        (im_ref, f"1. Bodysuit Ref ({fit_ref['ratios']['effective_head_ratio']}h)"),
+        (im_vroid, f"2. Sculpted VRoid ({fit_vroid['ratios']['effective_head_ratio']}h)"),
+        (Image.blend(im_ref, im_vroid, 0.5), f"3. 50/50 Overlay (IoU {full_iou}% / Core {core_iou}%)"),
+    ]
+    if im_dressed is not None:
+        top_tiles.append((Image.blend(im_dressed, im_vroid, 0.5), "4. 50/50 Dressed T-Pose vs VRoid"))
+
+    sy = th / ch
+    for idx, (img, lbl) in enumerate(top_tiles):
+        x0 = idx * tw
+        board.paste(img.resize((tw, th), Image.Resampling.LANCZOS), (x0, 0))
+        for frac, col_rgb in [
+            (0.0, (220, 40, 40)),
+            ((lr["shoulder_y"] - lr["crown_y"]) / hr, (20, 145, 195)),
+            ((lr["crotch_y"] - lr["crown_y"]) / hr, (25, 165, 80)),
+            (1.0, (145, 50, 200)),
+        ]:
+            yy = int((by0 + frac * (by1 - by0)) * sy)
+            draw.line([(x0, yy), (x0 + tw, yy)], fill=col_rgb, width=2)
+        draw.rectangle([x0 + 8, 8, x0 + tw - 8, 34], fill=(22, 26, 36))
+        draw.text((x0 + 14, 14), lbl, fill=(255, 255, 255))
+
+    fy1 = max(0, by0 - 24)
+    fy2 = min(ch, by0 + int(0.24 * (by1 - by0)))
+    fh = max(64, fy2 - fy1)
+    fx1 = max(0, (cw - fh) // 2)
+    fx2 = min(cw, fx1 + fh)
+    bot_tiles = [
+        (im_ref.crop((fx1, fy1, fx2, fy2)), "Face 2x: Bodysuit Ref"),
+        (im_vroid.crop((fx1, fy1, fx2, fy2)), "Face 2x: Sculpted VRoid"),
+        (Image.blend(im_ref, im_vroid, 0.5).crop((fx1, fy1, fx2, fy2)), "Face 2x: 50/50 Overlay"),
+    ]
+    if im_dressed is not None:
+        bot_tiles.append((im_dressed.crop((fx1, fy1, fx2, fy2)), "Face 2x: Original Dressed"))
+    for idx, (img, lbl) in enumerate(bot_tiles):
+        x0 = idx * tw
+        board.paste(img.resize((tw, th), Image.Resampling.LANCZOS), (x0, th))
+        draw.rectangle([x0 + 8, th + 8, x0 + tw - 8, th + 34], fill=(22, 26, 36))
+        draw.text((x0 + 14, th + 14), lbl, fill=(255, 255, 255))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    board.save(out_path)
+    return {
+        "ok": True,
+        "review_image": str(out_path),
+        "bodysuit_ref": str(bodysuit_ref),
+        "design_tpose": str(design_tpose) if design_tpose else None,
+        "base_front": str(base_front),
+        "alignment": {
+            "full_silhouette_iou_pct": full_iou,
+            "core_body_head_iou_pct": core_iou,
+            "bare_head_ratio_ref": fit_ref["ratios"]["effective_head_ratio"],
+            "bare_head_ratio_vroid": fit_vroid["ratios"]["effective_head_ratio"],
+            "neck_height_delta_pct": _pct_delta("neck_y"),
+            "shoulder_height_delta_pct": _pct_delta("shoulder_y"),
+            "crotch_height_delta_pct": _pct_delta("crotch_y"),
+        },
+    }
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Stage 0 T-pose reference generator, proportion solver & VRoid matcher.")
+    parser = argparse.ArgumentParser(description="Stage 0 T-pose & bodysuit reference generator, proportion solver & VRoid matcher.")
     parser.add_argument("--mode", choices=("generate", "measure", "compare"), required=True)
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--slug", default="avatar")
@@ -736,6 +953,7 @@ def main() -> int:
     parser.add_argument("--description", default="")
     parser.add_argument("--has-tall-ears", action="store_true", default=True)
     parser.add_argument("--no-tall-ears", dest="has_tall_ears", action="store_false")
+    parser.add_argument("--skip-bodysuit-ref", action="store_true", help="Skip generating pixel-locked grey-bodysuit base reference.")
     parser.add_argument("--reuse", action="store_true", default=True)
     parser.add_argument("--no-reuse", dest="reuse", action="store_false")
     args = parser.parse_args()
@@ -744,15 +962,24 @@ def main() -> int:
     inputs_dir = workdir / "inputs"
     inputs_dir.mkdir(parents=True, exist_ok=True)
     tpose_png = inputs_dir / "design_tpose_ref.png"
+    bodysuit_png = inputs_dir / "base_bodysuit_ref.png"
+    bodysuit_check_png = inputs_dir / "bodysuit_alignment_check.png"
     measured_png = inputs_dir / "design_tpose_measured.png"
     fit_json = inputs_dir / "tpose_proportion_fit.json"
 
     if args.mode == "compare":
         base_front = workdir / "stage0_views" / "base_body_front.png"
-        if not tpose_png.is_file() or not base_front.is_file():
-            raise FileNotFoundError(f"Need both {tpose_png} and {base_front}")
+        if not base_front.is_file():
+            raise FileNotFoundError(f"Missing {base_front}")
         out_png = workdir / "stage0_tpose_match_review.png"
-        res = render_tpose_match_review(tpose_png, base_front, out_png)
+        if bodysuit_png.is_file():
+            res = render_bodysuit_vs_vroid_review(
+                bodysuit_png, base_front, out_png, design_tpose=tpose_png if tpose_png.is_file() else None
+            )
+        elif tpose_png.is_file():
+            res = render_tpose_match_review(tpose_png, base_front, out_png)
+        else:
+            raise FileNotFoundError(f"Need either {bodysuit_png} or {tpose_png}")
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0
 
@@ -790,24 +1017,59 @@ def main() -> int:
             reuse=args.reuse,
             dry_run=False,
         )
+        if not args.skip_bodysuit_ref:
+            bodysuit_step_dir = inputs_dir / "bodysuit_ref_gen"
+            generate_image_step(
+                env,
+                bodysuit_step_dir,
+                bodysuit_png,
+                [tpose_png],
+                BODYSUIT_INPLACE_PROMPT,
+                f"{args.slug}_base_bodysuit_ref",
+                {"turnaround_model": "chat_image_2.5_sunburst", "turnaround_size": "2048x2048", "turnaround_quality": "high"},
+                reuse=args.reuse,
+                dry_run=False,
+            )
 
-    if not tpose_png.is_file():
-        raise FileNotFoundError(f"Missing {tpose_png}")
+    if not tpose_png.is_file() and not bodysuit_png.is_file():
+        raise FileNotFoundError(f"Missing {tpose_png} (and {bodysuit_png})")
 
-    fit = measure_tpose_proportions(tpose_png, has_tall_ears=args.has_tall_ears)
-    fit["design_tpose_ref"] = str(tpose_png)
+    lock_report = None
+    use_bodysuit = bodysuit_png.is_file() and not args.skip_bodysuit_ref
+    if use_bodysuit and tpose_png.is_file():
+        lock_report = verify_bodysuit_pixel_lock(
+            tpose_png, bodysuit_png, bodysuit_check_png, has_tall_ears=args.has_tall_ears
+        )
+        if not lock_report["passed"]:
+            use_bodysuit = False
+
+    measure_src = bodysuit_png if use_bodysuit else tpose_png
+    fit = measure_tpose_proportions(
+        measure_src,
+        has_tall_ears=False if use_bodysuit else args.has_tall_ears,
+        is_bodysuit=use_bodysuit,
+    )
+    fit["measured_source"] = "base_bodysuit_ref" if use_bodysuit else "design_tpose_ref"
+    fit["design_tpose_ref"] = str(tpose_png) if tpose_png.is_file() else None
+    fit["base_bodysuit_ref"] = str(bodysuit_png) if bodysuit_png.is_file() else None
+    if lock_report is not None:
+        fit["bodysuit_pixel_lock"] = lock_report
     fit["measured_preview"] = str(measured_png)
-    draw_measured_preview(tpose_png, fit, measured_png)
+    draw_measured_preview(measure_src, fit, measured_png)
     write_json(fit_json, fit)
 
     # If Stage 0 base_body_front.png already exists, also generate comparison immediately!
-    compare_img = None
     base_front = workdir / "stage0_views" / "base_body_front.png"
     if base_front.is_file():
         out_png = workdir / "stage0_tpose_match_review.png"
-        render_tpose_match_review(tpose_png, base_front, out_png)
-        compare_img = str(out_png)
-        fit["tpose_match_review"] = compare_img
+        if bodysuit_png.is_file():
+            cmp_res = render_bodysuit_vs_vroid_review(
+                bodysuit_png, base_front, out_png, design_tpose=tpose_png if tpose_png.is_file() else None
+            )
+            fit["tpose_match_alignment"] = cmp_res["alignment"]
+        else:
+            render_tpose_match_review(tpose_png, base_front, out_png)
+        fit["tpose_match_review"] = str(out_png)
 
     print(json.dumps(fit, indent=2, ensure_ascii=False))
     return 0

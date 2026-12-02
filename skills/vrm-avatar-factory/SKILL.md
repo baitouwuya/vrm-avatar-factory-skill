@@ -35,7 +35,7 @@ python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstr
 ## 1. Fast-Path Execution Topology (Target: 35–45 min)
 
 ```text
-[01 🔒 Stage 0A] Env preflight (`env_check.py`) + Avatar-only Front T-Pose ref & proportion solve  (skip on `reoutfit`)
+[01 🔒 Stage 0A] Env preflight (`env_check.py`) + Dressed Front T-Pose (`design_tpose_ref.png`) → pixel-locked grey-bodysuit ref (`base_bodysuit_ref.png`) + bare-head VRoid solver  (skip on `reoutfit`)
         │
         ▼
 [02 🔗 Stage 0B] Base VRM prep: VRoid sculpt + transparent innerwear (`stage0_vroid_base.py`) OR strip old outfit (`strip_vrm_outfit.py` for `reoutfit`)

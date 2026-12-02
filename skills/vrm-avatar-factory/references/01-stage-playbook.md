@@ -8,7 +8,7 @@ Use this reference when executing stages, chaining commands, or deciding what ca
 
 | Step | Stage | Mode | Scheduling Rule |
 | :--- | :--- | :--- | :--- |
-| **01** | Stage 0A | `🔒 Serial Anchor` | Run `env_check.py` ONCE into `config/env.json`. On `full_new`, generate Front T-Pose reference (`stage0_tpose_ref.py --mode generate`) with **strict `concurrency=1`** (`chat_image_2.5_sunburst` rate-limits bursts with 429). Skip on `reoutfit`. |
+| **01** | Stage 0A | `🔒 Serial Anchor` | Run `env_check.py` ONCE into `config/env.json`. On `full_new`, run `stage0_tpose_ref.py --mode generate` with **strict `concurrency=1`** to produce dressed `design_tpose_ref.png` → zero-pollution in-place matte-grey `base_bodysuit_ref.png` (pixel-lock verified, optional `--skip-bodysuit-ref`) + calibrated bare-head VRoid sliders. Skip on `reoutfit`. |
 | **02** | Stage 0B | `🔗 Base Prep` | Produce `<slug>_base.vrm`: run `stage0_vroid_base.py` on `full_new`, or run `strip_vrm_outfit.py` on `reoutfit` (no VRoid Studio / `vrm-ctl` needed). |
 | **03** | Stage 0C | `🔗 Base Views & Audit` | Run `stage0_audit_base.py` (< 10 s) to audit `≥ 50` bones / rest residual and render orthographic `stage0_views/base_body_{front,left,back,right}.png` + `base_views_meta.json` required by Stage 1. On `full_new`, optionally check proportion overlay and loop back to `02` if off. |
 | **04A** | Stage 1A | `⚡ Parallel` | Dress `base_body_*.png` into pixel-locked `char_tpose_*` → `headless_outfit_tpose_*`, then run Tripo **P2 → Smart UV (`--no-bake`) → 4K/8K PBR** for `outfit_body` in parallel with `04B`. |
@@ -33,7 +33,7 @@ python "$SCRIPTS/env_check.py"
 python "$SCRIPTS/env_check.py" --route reoutfit --bootstrap
 ```
 
-### Step 01 — Stage 0A: Avatar-Only T-Pose Reference & Proportion Solve (`concurrency=1`)
+### Step 01 — Stage 0A: Avatar-Only T-Pose + Pixel-Locked Grey-Bodysuit Reference & Proportion Solve (`concurrency=1`)
 ```bash
 python "$SCRIPTS/stage0_tpose_ref.py" \
   --mode generate \
@@ -44,6 +44,8 @@ python "$SCRIPTS/stage0_tpose_ref.py" \
 **Gate 0A**:
 - Arms strictly horizontal (`±3°`), palms flat open down, **both hands 100% empty**.
 - All handheld items (weapons, axes, staffs, books, bags), floating pets/companions, and detached VFX/sparkles removed.
+- **Two-step bodysuit prompt hygiene**: `base_bodysuit_ref.png` is edited strictly in-place from `design_tpose_ref.png` (matte light-grey sleeveless tank-and-shorts leotard, bald unobstructed face/eyebrows, **never** include `"mannequin"`, `"3D sculpting base-body"`, negative leg/age phrases, or re-framing clauses which cause 6-head drift). Verify `bodysuit_pixel_lock.passed == true` (`sole_delta_px`, `shoulder_delta_px` within ~0–25 px) in `tpose_proportion_fit.json`.
+- For Stage 0B face fidelity on `full_new`, match iris gradient via UV-aligned custom `Iris` PNG (`colors/Iris/BothEyes=#FFFFFF`) and choose bold dark eyelash/eyeliner + cheek blush presets matching `base_bodysuit_ref.png`.
 - Crown/shoulder/crotch/sole lines clean and aligned.
 
 ### Step 02A & 03A — Stage 0B/0C: VRoid Base Sculpt & Audit (Parallel with Stage 1)
