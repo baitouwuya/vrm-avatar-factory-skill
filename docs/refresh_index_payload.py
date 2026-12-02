@@ -328,18 +328,24 @@ def refresh_ui(ui: dict, docs: dict[str, str], sources: dict[str, bytes], script
         principle=" ".join(lookdev_gates), gates=lookdev_gates, watchouts=lookdev_gates,
         exec_tip="Apply cel shading before leg cleanup and publish the validated VRM hash.",
     )
-    for identifier in ("stage3", "flow_qa", "flow_deliver"):
+    for identifier in ("stage3", "flow_qa"):
         stage = stage_cards[identifier]
         stage["gates"] = [release, *[gate for gate in stage["gates"] if gate != release and "qa_report.passed" not in gate]]
         if "exec_tip" in stage:
             stage["exec_tip"] = release
-    warudo_summary = "Single-avatar Warudo capture. Choose the dual-camera showcase or the 1920×1080 centered open stage."
+    deliver_card = stage_cards["flow_deliver"]
+    deliver_card["gates"] = [release, *[gate for gate in deliver_card["gates"] if gate != release and "qa_report.passed" not in gate]]
+    deliver_card["exec_tip"] = (
+        "Direct delivery once Stage 3 qa_report.json confirms passed=true and qa_complete=true for the exact vrm_sha256 "
+        "(Stage 4 Warudo recording is optional and Windows-only)."
+    )
+    warudo_summary = "Optional single-avatar Warudo capture (Windows only). Choose dual-camera studio or 1920×1080 centered open stage."
     for identifier in ("stage4", "flow_warudo"):
         stage = stage_cards[identifier]
         stage.update(summary=warudo_summary,
                      inputs=["Stage 3-approved VRM with matching qa_report.json SHA-256"],
                      outputs=["Showcase MP4 or centered stage MP4 and contact sheet", "Optional center-stage scene JSON"])
-    stage_cards["flow_warudo"]["exec_tip"] = "Use --scene-only to review the center-stage JSON. Add --install to deploy it."
+    stage_cards["flow_warudo"]["exec_tip"] = "Optional (Windows only): use --scene-only to review center-stage JSON; add --install to deploy."
 
     additions = {
         "stage2b": ("vrm_glb", "skirt_physics", "apply_cel_shader", "underskirt_leg_textures"),

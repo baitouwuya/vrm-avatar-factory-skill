@@ -8,14 +8,14 @@ Use this reference when executing stages, chaining commands, or deciding what ca
 
 | Step | Stage | Mode | Scheduling Rule |
 | :--- | :--- | :--- | :--- |
-| **01** | Stage 0A | `🔒 Serial Anchor` | Run `env_check.py` ONCE into `config/env.json`. Generate Stage 0A T-Pose image(s) with **strict `concurrency=1`** (`chat_image_2.5_sunburst` rate-limits parallel bursts with 429). |
-| **02A** | Stage 0B | `⚡ 3-Way Parallel` | Run VRoid sculpting **in parallel** with `02B` & `02C` (hides 100% of VRoid wall time behind Tripo cloud queue). Skip entirely for `reoutfit` (run `strip_vrm_outfit.py` instead). |
-| **03A** | Stage 0C | `🔗 Batch · Parallel` | Chain `make_overlay_and_grid.py` + `stage0_audit_base.py` in one command (< 10s) while Tripo PBR finishes. Loop back to `02A` immediately if `IoU%` or `Eye Δ%` is off. |
-| **02B** | Stage 1A | `⚡ Batch Parallel` | Submit all independent 3D modules (`outfit_body`, `hair_ears`, `tail`, `wings`) concurrently (respecting API concurrency cap ≤ 2–3) and wait once. Always run **P2 → Smart UV (`--no-bake`)** before PBR. |
-| **02C** | Stage 1B | `⚡ Parallel · Batch Review` | Bake 4K/8K PBR on Smart UV; use a saturated cyan/green mannequin head for hair modules; render all module review sheets in **one** `stage1_mesh_review.py` call. |
-| **03B–04B** | Stage 2A/2B/2C | `🔗 Single Process` | Execute landmark fit, back-hair combing, watertight collar/waist sealing, stripping, seam-safe rigging, SpringBone (+ `skirt_pendants`), MToon1 calibration (+ `delight_under_sleeve_ao`), and normalized VRM 1.0 export in **one** `stage2_fit_rig_vrm.py` invocation. This run also handles V5 skirt physics and enabled post-export lookdev. |
-| **05** | Stage 3 | `🔗 Chained Immediately` | Run `stage3_qa.py` in a fresh Blender process after every changed VRM, including physics-only and lookdev revisions. Require the full `qa_report.passed` before advancing. |
-| **06–07** | Stage 4 + Deliver | `🔗 Single Command` | Choose a 28 s dual-camera studio showcase or a single-camera center-stage recording. Each recorder deploys the VRM and runtime and produces an MP4 and a review sheet. |
+| **01** | Stage 0A | `🔒 Serial Anchor` | Run `env_check.py` ONCE into `config/env.json`. On `full_new`, generate Front T-Pose reference (`stage0_tpose_ref.py --mode generate`) with **strict `concurrency=1`** (`chat_image_2.5_sunburst` rate-limits bursts with 429). Skip on `reoutfit`. |
+| **02** | Stage 0B | `🔗 Base Prep` | Produce `<slug>_base.vrm`: run `stage0_vroid_base.py` on `full_new`, or run `strip_vrm_outfit.py` on `reoutfit` (no VRoid Studio / `vrm-ctl` needed). |
+| **03** | Stage 0C | `🔗 Base Views & Audit` | Run `stage0_audit_base.py` (< 10 s) to audit `≥ 50` bones / rest residual and render orthographic `stage0_views/base_body_{front,left,back,right}.png` + `base_views_meta.json` required by Stage 1. On `full_new`, optionally check proportion overlay and loop back to `02` if off. |
+| **04A** | Stage 1A | `⚡ Parallel` | Dress `base_body_*.png` into pixel-locked `char_tpose_*` → `headless_outfit_tpose_*`, then run Tripo **P2 → Smart UV (`--no-bake`) → 4K/8K PBR** for `outfit_body` in parallel with `04B`. |
+| **04B** | Stage 1B | `⚡ Parallel · Batch Review` | Generate hair/ears/tail/wings with a saturated cyan/green mannequin head (P2 → Smart UV → 4K/8K PBR) in parallel with `04A` (respecting API cap ≤ 2–3), then review all modules in **one** `stage1_mesh_review.py` call. |
+| **05A–05C** | Stage 2A/2B/2C | `🔗 Single Process` | Execute landmark fit, back-hair combing, watertight collar/waist sealing, stripping, seam-safe rigging, V5 SpringBone (+ `skirt_pendants`), normalized VRM 1.0 export, and optional post-export MToon 1.0 cel + under-skirt leg cleanup in **one** `stage2_fit_rig_vrm.py` invocation. |
+| **06** | Stage 3 | `🔗 Chained Immediately` | Run `stage3_qa.py` in a fresh Blender process after every changed VRM, including physics-only and lookdev revisions. Require full `qa_report.passed && qa_complete` for the exact `vrm_sha256`. |
+| **07–08** | Stage 4 (Optional) & Deliver | `🔗 Direct or Single Command` | Deliver verified VRM 1.0 directly once Stage 3 passes (Windows / macOS / Linux). On Windows, optionally run `stage4_warudo_showcase.py` or `stage4_center_stage.py` for live UniVRM 1.0 capture. |
 
 ---
 
@@ -25,12 +25,12 @@ Run the examples from the repo root. Set `SCRIPTS=skills/vrm-avatar-factory/scri
 
 ### Step 00 — One-Shot Host Environment Probe & First-Run Bootstrap
 ```bash
-# 1) Read-only probe (route: full_new | reoutfit | qa_only; add --with-stage4 for Warudo)
-python "$SCRIPTS/env_check.py" --route full_new
+# 1) Read-only probe (default route: reoutfit — skips VRoid/vrm-ctl; use --route full_new for 2D-to-VRoid sculpting, --with-stage4 for Warudo)
+python "$SCRIPTS/env_check.py"
 
 # 2) If missing tools are reported: silently install CLI/package tools and open Steam/download links for manual apps
 #    (Blender, VRoid Studio & Warudo are NEVER auto-downloaded; opens Steam store deep link instead)
-python "$SCRIPTS/env_check.py" --route full_new --bootstrap
+python "$SCRIPTS/env_check.py" --route reoutfit --bootstrap
 ```
 
 ### Step 01 — Stage 0A: Avatar-Only T-Pose Reference & Proportion Solve (`concurrency=1`)

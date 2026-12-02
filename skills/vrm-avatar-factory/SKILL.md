@@ -18,14 +18,15 @@ description: >-
 Before starting any avatar build when `config/env.json` does not exist yet (or whenever a tool is missing on a fresh machine), **always** run [`scripts/env_check.py`](./scripts/env_check.py) first with the matching `--route` (`full_new`, `reoutfit`, or `qa_only`; add `--with-stage4` only if the user wants Warudo recording):
 
 ```bash
-# Read-only probe first (prints JSON summary + human-readable missing tool checklist)
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+# Read-only probe first (defaults to `reoutfit`, where VRoid Studio & vrm-ctl are optional; pass `--route full_new` for 2D-to-VRoid sculpting)
+python skills/vrm-avatar-factory/scripts/env_check.py --route reoutfit
 
-# One-shot bootstrap: silently install unattended tools + open Steam/download pages for manual apps
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
+# One-shot bootstrap: silently install unattended tools + open Steam/download pages for manual apps required by the chosen route
+python skills/vrm-avatar-factory/scripts/env_check.py --route reoutfit --bootstrap   # Re-outfit existing VRM (no VRoid / vrm-ctl needed)
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap   # Full new avatar from 2D art
 ```
 
-- **Silent auto-install (`--install-silent` / `--bootstrap`)**: Installs missing `pillow`/`numpy`, `VRM Add-on for Blender` (official Extension ZIP via `blender --command extension install-file`, once Blender is installed), `Node.js`, `tripo-cli` (`npm i -g`), `FFmpeg` (`--with-stage4`), Stage 4 Python packages (`glfw`, `SpoutGL`, `websocket-client`), and `vrm-ctl` (via `cargo install` when Rust/Cargo is present).
+- **Silent auto-install (`--install-silent` / `--bootstrap`)**: Installs missing `pillow`/`numpy`, `VRM Add-on for Blender` (official Extension ZIP via `blender --command extension install-file`, once Blender is installed), `Node.js`, `tripo-cli` (`npm i -g`), `FFmpeg` (`--with-stage4`), Stage 4 Python packages (`glfw`, `SpoutGL`, `websocket-client`), and prebuilt `vrm-ctl` from GitHub Releases (Windows `x86_64` / macOS Universal, SHA-256 verified, no Rust required; falls back to `cargo install` if needed).
 - **Never auto-download Blender, VRoid Studio, or Warudo**: Large desktop installers / official direct downloads can be slow; leave all three for the user to install via **Steam** or official sites. Passing `--open-manual` / `--bootstrap` launches the Steam client deep link (`steam://store/365670` for Blender, `steam://store/1486350` for VRoid Studio, `steam://store/2079120` for Warudo) or falls back to the Steam Store web URL if Steam is not detected.
 - **Stop & guide on remaining missing items**: If `env_check.py` still exits non-zero (`manual_required` non-empty, or `tripo_auth` advisory triggered), present the missing tools, Steam/download links, and setup steps from [`references/04-external-tools-setup.md`](./references/04-external-tools-setup.md) clearly to the user and pause until installed, then re-run `env_check.py` to refresh `config/env.json`.
 
@@ -34,29 +35,32 @@ python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstr
 ## 1. Fast-Path Execution Topology (Target: 35–45 min)
 
 ```text
-[01 🔒 Stage 0A] One-shot env probe + Avatar-only T-Pose 4-view + proportion solve
+[01 🔒 Stage 0A] Env preflight (`env_check.py`) + Avatar-only Front T-Pose ref & proportion solve  (skip on `reoutfit`)
         │
-        ├──► [02A ⚡ Stage 0B] VRoid sculpt / transparent innerwear (or skip if re-outfitting)
-        │        └──► [03A 🔗 Stage 0C] Visual proportion review + landmark and overlay diagnosis
+        ▼
+[02 🔗 Stage 0B] Base VRM prep: VRoid sculpt + transparent innerwear (`stage0_vroid_base.py`) OR strip old outfit (`strip_vrm_outfit.py` for `reoutfit`)
         │
-        ├──► [02B ⚡ Stage 1A] Outfit & modular parts Tripo P2 clay + Smart UV  (parallel w/ 02A & 02C)
+        ▼
+[03 🔗 Stage 0C] Headless Blender audit (≥50 bones, rest residual < 1e-3) + render orthographic 4-view `stage0_views/base_body_{front,left,back,right}.png` (& optional overlay check; loop back to 02 if proportion off)
         │
-        └──► [02C ⚡ Stage 1B] 4K/8K PBR texturing + chroma-mannequin hair isolation & batch review
-                 │
-                 ▼ (converge)
-        [03B+04A+04B 🔗 Stage 2] Single Blender run: fit + strip + rig + SpringBone (V5 for measured long skirts) + normalized VRM 1.0 export
-                 │
-                 ▼ (chain immediately)
-        [05 🔗 Stage 3] Fresh-import Blender QA (serialized gates + self-audit + diagnostic boards)
-                 │ (if gate fails → hot-iterate Stage 2 via JSON specPatch in ~2 min)
-                 ▼
-        [06+07 🔗 Stage 4] Optional Warudo dual-camera showcase or single-camera center stage + motion review
+        ├──► [04A ⚡ Stage 1A] Outfit pixel-locked 4-view (`char_tpose` → `headless_outfit`) + Tripo P2 → Smart UV → 4K/8K PBR
+        │                                                                                        (parallel with 04B)
+        ├──► [04B ⚡ Stage 1B] Hair / ears / tail / wings (chroma-mannequin isolation) + Tripo P2 → Smart UV → 4K/8K PBR + batch 4-view review
+        │
+        ▼ (converge: `<slug>_base.vrm` + audited landmarks + textured modules)
+[05A→05B→05C 🔗 Stage 2] Single Blender run: fit + strip + seam-safe rig + V5 SpringBone + normalized VRM 1.0 export → optional MToon 1.0 cel & under-skirt leg cleanup
+        │
+        ▼ (chain immediately)
+[06 🔗 Stage 3] Fresh-import Blender QA (serialized V5/cavity gates + self-audit + 3-Board High-Contrast diagnostics)
+        │ (if gate fails → hot-iterate Stage 2 via JSON spec patch in ~2 min)
+        ├──► [08 ✅ Final Delivery] Verified VRM 1.0 + matching `qa_report.json` SHA-256 (works on Windows / macOS / Linux)
+        └──► [07 🎬 Stage 4 · Optional, Windows only] Warudo dual-camera showcase or 1920×1080 center-stage recording → [08 ✅]
 ```
 
 ### Route Selection
-- **New Avatar from 2D Art (`full_new`)**: Run `01 → (02A→03A) ∥ 02B ∥ 02C → 03B..04B → 05 → 06..07`.
+- **New Avatar from 2D Art (`full_new`)**: Run `01 → 02 → 03 → (04A ∥ 04B) → 05 → 06 → 08` (plus optional `07` on Windows).
 - **Q-Version / Chibi Avatar (`< 4.6` heads, furisode sleeves, curved animal tail, exposed midriff, or heterochromia)**: Load [`references/deep-dives/chibi-qversion-playbook.md`](./references/deep-dives/chibi-qversion-playbook.md) right after Stage 0A! Uses `chibi_super_4head` VRoid base + Stage 2 `chibi_reproportion` (warps all 58 Face BlendShapes & bones cleanly down to 3.2–4.0 heads) + `furisode_mode` + modular `tail` + `midriff_exposed` + native `heterochromia`.
-- **Re-Outfit Existing VRM (`reoutfit`)**: Skip `02A` VRoid sculpting; run [`scripts/strip_vrm_outfit.py`](./scripts/strip_vrm_outfit.py) on the source VRM, then `03A → 01 (dress on base views) → 02B/02C → Stage 2 → Stage 3`.
+- **Re-Outfit Existing VRM (`reoutfit`)**: Skip `01` & VRoid sculpting (no VRoid Studio / `vrm-ctl` required); start at `02` with [`scripts/strip_vrm_outfit.py`](./scripts/strip_vrm_outfit.py) → `03` (`base_body_*.png` + audit) → `(04A ∥ 04B)` → `05` → `06` → `08`.
 - **Hot-Iterate Rig / Physics / Material**: Start with the JSON spec (`chibi_reproportion`, `fit_overrides`, `physics_spec`, `vrm_expressions`, `material_stylization`, `lookdev`) and re-run **Stage 2 + Stage 3**. Change shared scripts only for a reproduced invariant failure and within the current tool-edit scope.
 
 ---

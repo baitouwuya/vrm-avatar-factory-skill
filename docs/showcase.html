@@ -18,7 +18,7 @@
     body {
       margin: 0;
       min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Yu Gothic UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background: radial-gradient(circle at top, #1f2544 0%, var(--bg) 62%);
       color: var(--text);
       display: flex;
@@ -45,15 +45,16 @@
     }
     h1 {
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.12rem;
       font-weight: 700;
       letter-spacing: 0.01em;
     }
     .links {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
-      font-size: 0.9rem;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.88rem;
     }
     .links a {
       color: var(--accent);
@@ -64,6 +65,26 @@
       background: rgba(255, 255, 255, 0.03);
     }
     .links a:hover { background: rgba(143, 168, 255, 0.14); }
+    .lang-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: rgba(143, 168, 255, 0.22);
+      color: var(--text);
+    }
     video {
       width: 100%;
       border-radius: 12px;
@@ -75,18 +96,36 @@
       margin-top: 12px;
       font-size: 0.88rem;
       color: var(--muted);
-      line-height: 1.6;
+      line-height: 1.65;
     }
+    body[data-lang="zh"] .t-en, body[data-lang="zh"] .t-ja,
+    body[data-lang="en"] .t-zh, body[data-lang="en"] .t-ja,
+    body[data-lang="ja"] .t-zh, body[data-lang="ja"] .t-en { display: none !important; }
   </style>
 </head>
-<body>
+<body data-lang="zh">
   <main class="wrap">
     <div class="head">
-      <h1>VRM Avatar Factory — 9-Avatar VRM 1.0 Showcase Montage (40s · 30 fps)</h1>
+      <h1>
+        <span class="t-zh">VRM Avatar Factory — 9 位 VRM 1.0 实机角色成果混剪（40s · 30 fps）</span>
+        <span class="t-en">VRM Avatar Factory — 9-Avatar VRM 1.0 Showcase Montage (40s · 30 fps)</span>
+        <span class="t-ja">VRM Avatar Factory — 9体 VRM 1.0 アバター実機ショーケース（40秒 · 30 fps）</span>
+      </h1>
       <div class="links">
-        <a href="./media/showcase-montage.mp4" download>Download MP4</a>
-        <a href="./index.html">Interactive Playbook</a>
-        <a href="https://github.com/baitouwuya/vrm-avatar-factory-skill">GitHub Repo</a>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" id="sc-lang-zh" onclick="setShowcaseLang('zh')">中文</button>
+          <button type="button" class="lang-btn" id="sc-lang-en" onclick="setShowcaseLang('en')">EN</button>
+          <button type="button" class="lang-btn" id="sc-lang-ja" onclick="setShowcaseLang('ja')">日本語</button>
+        </div>
+        <a href="./media/showcase-montage.mp4" download>
+          <span class="t-zh">下载 MP4</span><span class="t-en">Download MP4</span><span class="t-ja">MP4 をダウンロード</span>
+        </a>
+        <a id="sc-playbook-link" href="./index.html">
+          <span class="t-zh">交互式工程手册</span><span class="t-en">Interactive Playbook</span><span class="t-ja">インタラクティブ手順書</span>
+        </a>
+        <a href="https://github.com/baitouwuya/vrm-avatar-factory-skill" target="_blank" rel="noreferrer">
+          <span class="t-zh">GitHub 仓库</span><span class="t-en">GitHub Repo</span><span class="t-ja">GitHub リポジトリ</span>
+        </a>
       </div>
     </div>
     <video controls autoplay loop muted playsinline poster="./media/showcase-lineup-3x3.jpg">
@@ -94,10 +133,34 @@
       Your browser does not support HTML5 video. <a href="./media/showcase-montage.mp4">Download MP4</a>.
     </video>
     <p class="meta">
-      All 9 avatars (Cyber Bunny Reoutfit, Petite Chibi Starry Neko, Silver Hoodie, Silver Cyber Blue, Gold Cyber Bunny,
-      Whale Maid, Classic Whale Maid, Marigold Maiden, and Masked Bunny) were rigged, look-developed with MToon 1.0 cel shading,
-      validated with Stage 3 fresh-import QA, and captured in Warudo via <code>vrm-avatar-factory</code>.
+      <span class="t-zh">全部 9 位角色（赛博兔换装、Q 版星辰猫娘、银色卫衣、银蓝赛博、金黑赛博兔、鲸鱼女仆修版、经典鲸鱼女仆、万寿菊少女、面罩兔）均由 <code>vrm-avatar-factory</code> 流水线完成蒙皮、MToon 1.0 三渲二、Stage 3 独立重导入 QA 与 Warudo 实机录制。</span>
+      <span class="t-en">All 9 avatars (Cyber Bunny Reoutfit, Petite Chibi Starry Neko, Silver Hoodie, Silver Cyber Blue, Gold Cyber Bunny, Whale Maid, Classic Whale Maid, Marigold Maiden, and Masked Bunny) were rigged, look-developed with MToon 1.0 cel shading, validated with Stage 3 fresh-import QA, and captured in Warudo via <code>vrm-avatar-factory</code>.</span>
+      <span class="t-ja">全 9 体のアバター（サイバーバニー着せ替え、ミニちび星猫娘、シルバーパーカー、シルバーサイバーブルー、ゴールドサイバーバニー、ホエールメイド修正版、クラシックホエールメイド、マリーゴールドメイデン、マスクドバニー）はすべて <code>vrm-avatar-factory</code> によりスキニング、MToon 1.0 セルルック化、Stage 3 クリーン再インポート QA、Warudo 実機録画まで一貫制作されました。</span>
     </p>
   </main>
+  <script>
+    function setShowcaseLang(lang) {
+      const l = (lang === 'en' || lang === 'ja') ? lang : 'zh';
+      document.body.setAttribute('data-lang', l);
+      document.documentElement.lang = l === 'ja' ? 'ja' : (l === 'en' ? 'en' : 'zh-CN');
+      ['zh', 'en', 'ja'].forEach(function(k) {
+        const el = document.getElementById('sc-lang-' + k);
+        if (el) el.classList.toggle('active', k === l);
+      });
+      const pb = document.getElementById('sc-playbook-link');
+      if (pb) pb.href = './index.html?lang=' + l;
+      try { localStorage.setItem('vaf_distill_lang', l); } catch (_) {}
+    }
+    (function() {
+      let lang = '';
+      try { lang = new URLSearchParams(window.location.search).get('lang') || ''; } catch (_) {}
+      if (!lang) { try { lang = localStorage.getItem('vaf_distill_lang') || ''; } catch (_) {} }
+      if (!lang) {
+        const nav = (navigator.language || '').toLowerCase();
+        lang = nav.startsWith('ja') ? 'ja' : (nav.startsWith('en') ? 'en' : 'zh');
+      }
+      setShowcaseLang(lang);
+    })();
+  </script>
 </body>
 </html>

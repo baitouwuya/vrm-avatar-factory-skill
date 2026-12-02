@@ -11,8 +11,8 @@ First-run onboarding modes:
     missing items split into `auto_installable` vs `manual_required`.
   - `--install-silent`: silently install missing CLI/package tools that support
     unattended installation (Pillow/NumPy, VRM Add-on for Blender once Blender
-    is installed, Node.js, tripo-cli, FFmpeg, and cargo-built vrm-ctl when Cargo
-    is present). NEVER auto-downloads Blender, VRoid Studio, or Warudo.
+    is installed, Node.js, tripo-cli, FFmpeg, and prebuilt vrm-ctl from GitHub
+    Releases). NEVER auto-downloads Blender, VRoid Studio, or Warudo.
   - `--open-manual`: open Steam client deep links (`steam://store/<appid>`) or
     download pages for missing manual GUI apps (Blender, VRoid Studio, Warudo, etc.).
   - `--bootstrap`: shorthand for `--install-silent --open-manual`.
@@ -24,16 +24,20 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import webbrowser
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +46,9 @@ DEFAULT_ENV_OUT = SKILL_ROOT / "config" / "env.json"
 
 VRM_ADDON_RELEASES_API = (
     "https://api.github.com/repos/saturday06/VRM-Addon-for-Blender/releases/latest"
+)
+VRM_CTL_RELEASES_API = (
+    "https://api.github.com/repos/baitouwuya/vrm-ctl/releases/latest"
 )
 
 TOOL_CATALOG: dict[str, dict[str, Any]] = {
@@ -105,10 +112,11 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
     },
     "vroid_ctl": {
         "label": "vrm-ctl (VRoid Studio CLI/MCP bridge)",
-        "install_mode": "silent_if_cargo",
+        "install_mode": "silent",
         "purpose": "Declarative VRoid Studio sculpting, transparent innerwear & VRM export (Full-New route only)",
-        "manual_url": "https://github.com/baitouwuya/vrm-ctl",
-        "manual_hint": "Install Rust/Cargo and run: cargo install --git https://github.com/baitouwuya/vrm-ctl.git vrm-ctl --locked (or set VRM_CTL_PATH)",
+        "manual_url": "https://github.com/baitouwuya/vrm-ctl/releases",
+        "fallback_url": "https://github.com/baitouwuya/vrm-ctl",
+        "manual_hint": "Run with `--bootstrap` to auto-download the prebuilt Windows/macOS binary from GitHub Releases (SHA-256 verified), or download manually and set VRM_CTL_PATH.",
     },
     "warudo": {
         "label": "Warudo (Steam)",
@@ -162,6 +170,13 @@ ROUTE_REQUIRED_TOOLS: dict[str, tuple[str, ...]] = {
 }
 
 STAGE4_TOOLS: tuple[str, ...] = ("warudo", "ffmpeg", "python_stage4")
+
+
+def _default_vrm_ctl_install_path() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData/Local"))
+        return base / "vrm-ctl" / "vrm-ctl.exe"
+    return Path.home() / ".local" / "bin" / "vrm-ctl"
 
 
 def _norm(p: str | Path) -> str:
@@ -457,6 +472,7 @@ def probe_host() -> dict[str, Any]:
         os.environ.get("VROID_CTL_PATH"),
         shutil.which("vrm-ctl"),
         shutil.which("vroid-ctl"),
+        _default_vrm_ctl_install_path(),
         Path.home() / ".cargo/bin/vrm-ctl.exe",
         Path.home() / ".cargo/bin/vrm-ctl",
     ])
@@ -566,7 +582,7 @@ def _can_silent_install(tool_key: str, data: dict[str, Any]) -> bool:
     if tool_key == "tripo_cli":
         return bool(checks["npm_available"] or data.get("node")) or _can_silent_install("node", data)
     if tool_key == "vroid_ctl":
-        return bool(checks["cargo_available"])
+        return os.name == "nt" or platform.system() == "Darwin" or bool(checks["cargo_available"])
     return False
 
 
@@ -649,6 +665,115 @@ def _install_vrm_addon_silent(blender_path: str) -> dict[str, Any]:
         "vrm_addon",
         timeout=180,
     )
+
+
+def _install_vrm_ctl_silent(dest_path: Path | None = None) -> dict[str, Any]:
+    """Download prebuilt vrm-ctl binary from GitHub Releases (with SHA-256 check), fallback to cargo."""
+    dest = dest_path or _default_vrm_ctl_install_path()
+    is_win = os.name == "nt"
+    is_mac = platform.system() == "Darwin"
+    if is_win or is_mac:
+        try:
+            req = urllib.request.Request(
+                VRM_CTL_RELEASES_API,
+                headers={"User-Agent": "vrm-avatar-factory-env-check/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                release = json.loads(resp.read().decode("utf-8"))
+            assets = release.get("assets", [])
+            archive_asset = None
+            for asset in assets:
+                name = str(asset.get("name") or "")
+                low = name.lower()
+                if is_win and "windows" in low and low.endswith(".zip"):
+                    archive_asset = asset
+                    break
+                if is_mac and "macos" in low and low.endswith(".tar.gz"):
+                    archive_asset = asset
+                    break
+            if archive_asset and archive_asset.get("browser_download_url"):
+                archive_name = str(archive_asset["name"])
+                sha_asset = next(
+                    (a for a in assets if str(a.get("name") or "") == f"{archive_name}.sha256"),
+                    None,
+                )
+                with tempfile.TemporaryDirectory(prefix="vrm_ctl_") as tmp:
+                    tmp_dir = Path(tmp)
+                    archive_path = tmp_dir / archive_name
+                    sys.stderr.write(f"[env_check] Downloading {archive_name} from GitHub Releases...\n")
+                    sys.stderr.flush()
+                    urllib.request.urlretrieve(str(archive_asset["browser_download_url"]), str(archive_path))
+
+                    if sha_asset and sha_asset.get("browser_download_url"):
+                        sha_req = urllib.request.Request(
+                            str(sha_asset["browser_download_url"]),
+                            headers={"User-Agent": "vrm-avatar-factory-env-check/1.0"},
+                        )
+                        with urllib.request.urlopen(sha_req, timeout=20) as sresp:
+                            expected = sresp.read().decode("utf-8").strip().split()[0].lower()
+                        actual = hashlib.sha256(archive_path.read_bytes()).hexdigest().lower()
+                        if expected and actual != expected:
+                            raise RuntimeError(
+                                f"SHA-256 mismatch for {archive_name}: expected {expected}, got {actual}"
+                            )
+
+                    binary_name = "vrm-ctl.exe" if is_win else "vrm-ctl"
+                    extracted_bin: Path | None = None
+                    if archive_name.lower().endswith(".zip"):
+                        with zipfile.ZipFile(archive_path) as zf:
+                            for member in zf.infolist():
+                                if Path(member.filename).name.lower() == binary_name:
+                                    dest.parent.mkdir(parents=True, exist_ok=True)
+                                    with zf.open(member) as src_f, dest.open("wb") as dst_f:
+                                        shutil.copyfileobj(src_f, dst_f)
+                                    extracted_bin = dest
+                                    break
+                    else:
+                        with tarfile.open(archive_path, "r:gz") as tf:
+                            for member in tf.getmembers():
+                                if member.isfile() and Path(member.name).name == binary_name:
+                                    src_f = tf.extractfile(member)
+                                    if src_f is not None:
+                                        dest.parent.mkdir(parents=True, exist_ok=True)
+                                        with src_f, dest.open("wb") as dst_f:
+                                            shutil.copyfileobj(src_f, dst_f)
+                                        extracted_bin = dest
+                                        break
+                    if extracted_bin is None or not extracted_bin.is_file():
+                        raise RuntimeError(f"{binary_name} not found inside {archive_name}")
+                    if not is_win:
+                        extracted_bin.chmod(extracted_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                    ver = _probe_version([str(extracted_bin), "--version"])
+                    return {
+                        "tool": "vroid_ctl",
+                        "source": "github_release",
+                        "tag": release.get("tag_name"),
+                        "installed_path": _norm(extracted_bin),
+                        "version": ver,
+                        "ok": True,
+                        "returncode": 0,
+                        "output_tail": f"Installed {archive_name} -> {_norm(extracted_bin)} ({ver or 'ok'})",
+                    }
+        except Exception as exc:
+            sys.stderr.write(f"[env_check] GitHub Release install for vrm-ctl failed ({exc}); checking cargo fallback...\n")
+
+    cargo = shutil.which("cargo")
+    if cargo:
+        return _run_install_cmd(
+            [
+                cargo, "install", "--git",
+                "https://github.com/baitouwuya/vrm-ctl.git",
+                "vrm-ctl", "--locked",
+            ],
+            "vroid_ctl",
+            timeout=900,
+        )
+    return {
+        "tool": "vroid_ctl",
+        "ok": False,
+        "returncode": 1,
+        "output_tail": "GitHub Release download failed and cargo is not available.",
+    }
 
 
 def _silent_install_missing(
@@ -736,19 +861,9 @@ def _silent_install_missing(
             actions.append(res)
             _refresh_windows_path()
         elif tool_key == "vroid_ctl":
-            cargo = shutil.which("cargo")
-            if cargo:
-                res = _run_install_cmd(
-                    [
-                        cargo, "install", "--git",
-                        "https://github.com/baitouwuya/vrm-ctl.git",
-                        "vrm-ctl", "--locked",
-                    ],
-                    tool_key,
-                    timeout=900,
-                )
-                actions.append(res)
-                _refresh_windows_path()
+            res = _install_vrm_ctl_silent()
+            actions.append(res)
+            _refresh_windows_path()
     return actions
 
 
@@ -851,8 +966,8 @@ def main() -> int:
     parser.add_argument(
         "--route",
         choices=("full_new", "reoutfit", "qa_only"),
-        default="full_new",
-        help="Target workflow route used to classify required vs optional tools.",
+        default="reoutfit",
+        help="Target workflow route used to classify required vs optional tools (default: reoutfit, where VRoid Studio and vrm-ctl are optional).",
     )
     parser.add_argument(
         "--with-stage4",

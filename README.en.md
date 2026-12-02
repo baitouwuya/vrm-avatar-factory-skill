@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="./README.md">简体中文</a> · <strong>English</strong>
+  <a href="./README.md">简体中文</a> · <strong>English</strong> · <a href="./README.ja.md">日本語</a>
 </p>
 
 <p align="center">
@@ -45,12 +45,12 @@
 | Software / Dependency | Stage | Acquisition & Install Mode | Supported Platforms |
 | --- | --- | --- | --- |
 | **Blender (4.2+ / 5.x)** | Stages 0C / 2 / 3 (Required) | **Manual download** (never auto-downloaded): [Steam](https://store.steampowered.com/app/365670/) (recommended) / [Official](https://www.blender.org/download/) | Windows · macOS · Linux |
-| **VRoid Studio** | Stage 0B Full-New (Skip for Re-Outfit) | **Manual download** (never auto-downloaded): [Steam](https://store.steampowered.com/app/1486350/) (recommended) / [Official](https://vroid.com/studio) | Windows · macOS |
+| **VRoid Studio** | Stage 0B Full-New (**Optional**; not needed for re-outfitting) | **Manual download** (never auto-downloaded): [Steam](https://store.steampowered.com/app/1486350/) (recommended) / [Official](https://vroid.com/studio) | Windows · macOS |
 | **Warudo** | Stage 4 Live Showcase Capture (Optional) | **Manual download** (never auto-downloaded): [Steam](https://store.steampowered.com/app/2079120/) / [Official](https://warudo.app/) | **Windows only** (no macOS build) |
 | **VRM Add-on for Blender** | Stages 0C / 2 / 3 (Required) | `--bootstrap` **silent install** (once Blender is installed) / [Blender Extensions](https://extensions.blender.org/add-ons/vrm/) | Windows · macOS · Linux |
 | **Python 3.11+ (`Pillow` / `NumPy`)** | Orchestration & Audits (Required) | Packages **silent install** via `--bootstrap` (`pip`) / [python.org](https://www.python.org/downloads/) | Windows · macOS · Linux |
 | **Node.js 20+ & `tripo-cli`** | Stages 0A / 1A / 1B (Required) | `--bootstrap` **silent install** (requires your own [Tripo API Key](https://platform.tripo3d.ai/api-keys)) | Windows · macOS · Linux |
-| **`vrm-ctl`** | Stage 0B VRoid Automation (Full-New) | `--bootstrap` **auto-build** if Cargo is installed / [GitHub](https://github.com/baitouwuya/vrm-ctl) | Windows · macOS |
+| **`vrm-ctl`** | Stage 0B VRoid Automation (**Optional**; not needed for re-outfitting) | `--bootstrap` **silent install** (prebuilt GitHub Release, SHA-256 verified, no Rust needed) / [Releases](https://github.com/baitouwuya/vrm-ctl/releases) | Windows · macOS |
 | **FFmpeg + `ffprobe`** | Stage 4 Video Encoding & Checks (Optional) | `--bootstrap` **silent install** (`winget` / `brew`) / [Official](https://ffmpeg.org/download.html) | Windows · macOS · Linux |
 
 > [!IMPORTANT]
@@ -105,11 +105,12 @@ Clone the repository and copy (or symlink) `skills/vrm-avatar-factory/` into you
 ### First-Time Environment Probe & Bootstrap (Run Once)
 
 ```bash
-# Read-only probe (choose --route full_new | reoutfit | qa_only; add --with-stage4 for Warudo recording)
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+# Read-only probe (defaults to reoutfit without VRoid/vrm-ctl; pass --route full_new for 2D-to-VRoid sculpting, --with-stage4 for Warudo)
+python skills/vrm-avatar-factory/scripts/env_check.py
 
-# One-shot bootstrap: silently install unattended tools + open Steam/download pages for manual GUI apps
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
+# One-shot bootstrap: silently install unattended tools + open Steam pages for required desktop apps
+python skills/vrm-avatar-factory/scripts/env_check.py --route reoutfit --bootstrap   # Re-outfit existing VRM (skips VRoid & vrm-ctl)
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap   # Full new avatar from 2D art
 ```
 
 Automatically probes Python (`Pillow`/`NumPy` + optional Stage 4 capture packages), Blender + VRM Add-on, VRoid Studio, `vrm-ctl`/`vroid-ctl`, Node.js, `tripo-cli` (+ auth status), FFmpeg/`ffprobe`, and Warudo (scanning multi-drive Steam libraries) and writes a gitignored `skills/vrm-avatar-factory/config/env.json`. With `--bootstrap`, unattended CLI/package dependencies (including VRM Add-on once Blender is installed) install silently while Blender, VRoid Studio, and Warudo are never auto-downloaded—instead opening Steam store deep links (`steam://store/365670` / `steam://store/1486350` / `steam://store/2079120`) or Steam web links. See [04-external-tools-setup.md](./skills/vrm-avatar-factory/references/04-external-tools-setup.md) for details.
@@ -153,6 +154,7 @@ python docs/refresh_index_payload.py --check
 vrm-avatar-factory-skill/
 ├── README.md                                  # Chinese README (default)
 ├── README.en.md                               # English README (this file)
+├── README.ja.md                               # Japanese README (日本語)
 ├── docs/
 │   ├── index.html                             # Self-contained offline playbook (39 files / 20 scripts)
 │   ├── showcase.html                          # 9-avatar montage HTML5 video player

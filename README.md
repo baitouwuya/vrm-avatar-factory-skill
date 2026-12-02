@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="./README.en.md">English</a>
+  <strong>简体中文</strong> · <a href="./README.en.md">English</a> · <a href="./README.ja.md">日本語</a>
 </p>
 
 <p align="center">
@@ -45,12 +45,12 @@
 | 软件 / 依赖 | 对应阶段 | 获取与安装方式 | 支持设备 |
 | --- | --- | --- | --- |
 | **Blender (4.2+ / 5.x)** | Stage 0C / 2 / 3（必选） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/365670/)（推荐） / [官网](https://www.blender.org/download/) | Windows · macOS · Linux |
-| **VRoid Studio** | Stage 0B 全新捏人（换装可跳过） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/1486350/)（推荐） / [官网](https://vroid.com/studio) | Windows · macOS |
+| **VRoid Studio** | Stage 0B 全新捏人（**可选**；已有 VRM 换装不需要） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/1486350/)（推荐） / [官网](https://vroid.com/studio) | Windows · macOS |
 | **Warudo** | Stage 4 实机展示录制（可选） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/2079120/) / [官网](https://warudo.app/) | **仅 Windows**（无 macOS 版） |
 | **VRM Add-on for Blender** | Stage 0C / 2 / 3（必选） | `--bootstrap` **静默安装**（Blender 就绪后） / [官方扩展](https://extensions.blender.org/add-ons/vrm/) | Windows · macOS · Linux |
 | **Python 3.11+ (`Pillow` / `NumPy`)** | 全流程编排与审计（必选） | 依赖包支持 `--bootstrap` **静默安装**（`pip`） / [Python 官网](https://www.python.org/downloads/) | Windows · macOS · Linux |
 | **Node.js 20+ & `tripo-cli`** | Stage 0A / 1A / 1B（必选） | `--bootstrap` **静默安装**（需自行配置 [Tripo API Key](https://platform.tripo3d.ai/api-keys)） | Windows · macOS · Linux |
-| **`vrm-ctl`** | Stage 0B 自动化桥接（全新捏人） | 有 Cargo 时 `--bootstrap` **自动编译安装** / [GitHub](https://github.com/baitouwuya/vrm-ctl) | Windows · macOS |
+| **`vrm-ctl`** | Stage 0B VRoid 自动化（**可选**；已有 VRM 换装不需要） | `--bootstrap` **静默安装**（拉取预编译 Release 并校验 SHA-256，无需 Rust） / [Releases](https://github.com/baitouwuya/vrm-ctl/releases) | Windows · macOS |
 | **FFmpeg + `ffprobe`** | Stage 4 视频编码与校验（可选） | `--bootstrap` **静默安装**（`winget` / `brew`） / [官网](https://ffmpeg.org/download.html) | Windows · macOS · Linux |
 
 > [!IMPORTANT]
@@ -105,11 +105,12 @@ npx skills add baitouwuya/vrm-avatar-factory-skill
 ### 首次运行环境探测与一键补齐（执行一次即可）
 
 ```bash
-# 仅只读体检（按需指定 --route full_new | reoutfit | qa_only，需录屏可加 --with-stage4）
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+# 仅只读体检（默认 reoutfit 换装路线，无需 VRoid / vrm-ctl；全新捏人请加 --route full_new，需录屏加 --with-stage4）
+python skills/vrm-avatar-factory/scripts/env_check.py
 
-# 一键引导：静默安装可自动装的依赖，并为 Blender / VRoid / Warudo 等桌面客户端自动弹出 Steam 商店跳转
-python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
+# 一键引导：静默安装可自动装的依赖，并为对应路线需要的桌面客户端弹出 Steam 商店跳转
+python skills/vrm-avatar-factory/scripts/env_check.py --route reoutfit --bootstrap   # 已有 VRM 换装（跳过 VRoid / vrm-ctl）
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap   # 从 2D 立绘全新捏人
 ```
 
 脚本会自动探测本机 Python（Pillow/NumPy 及可选 Stage 4 录屏包）、Blender 及 VRM Add-on、VRoid Studio、`vrm-ctl`/`vroid-ctl`、Node.js、`tripo-cli`（含鉴权状态）、FFmpeg/`ffprobe` 与 Warudo（支持自动扫描 Steam 多盘库），并写入已 gitignore 的 `skills/vrm-avatar-factory/config/env.json`。加入 `--bootstrap` 后，支持静默安装的组件（Pillow/NumPy、Blender 就绪后的 VRM Add-on、Node.js、`tripo-cli`、FFmpeg 等）会直接后台安装，Blender、VRoid Studio 与 Warudo 绝不自动下载，仅为你弹出 Steam 商店/网页入口。完整说明见 [04-external-tools-setup.md](./skills/vrm-avatar-factory/references/04-external-tools-setup.md)。
@@ -153,6 +154,7 @@ python docs/refresh_index_payload.py --check
 vrm-avatar-factory-skill/
 ├── README.md                                  # 中文主页（当前文件）
 ├── README.en.md                               # English README
+├── README.ja.md                               # 日本語 README
 ├── docs/
 │   ├── index.html                             # 单文件交互式离线手册（内嵌 39 文件 / 20 脚本）
 │   ├── showcase.html                          # 9 角色混剪蒙太奇 HTML5 播放页
