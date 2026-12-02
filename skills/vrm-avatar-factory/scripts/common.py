@@ -28,11 +28,20 @@ ENV_PATH = PROJECT_ROOT / "config" / "env.json"
 
 def load_env(path: Path | str = ENV_PATH) -> dict[str, Any]:
     """Load and normalize the checked-in host paths."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    env_path = Path(path)
+    if not env_path.is_file():
+        probe_script = PROJECT_ROOT / "scripts" / "env_check.py"
+        raise FileNotFoundError(
+            f"Host environment config not found: {env_path}\n"
+            f"Run first-time probe/bootstrap first:\n"
+            f"  python \"{probe_script}\" --route full_new --bootstrap\n"
+            f"(or without --bootstrap for a read-only check; use --route reoutfit or --route qa_only if skipping VRoid)."
+        )
+    raw = json.loads(env_path.read_text(encoding="utf-8"))
     raw.setdefault("project_root", str(PROJECT_ROOT).replace("\\", "/"))
     for key, value in list(raw.items()):
-        if key in {"project_root", "blender", "vroid_ctl", "node", "tripo_cli", "python"}:
-            raw[key] = Path(value)
+        if key in {"project_root", "blender", "vroid_studio", "vroid_ctl", "node", "tripo_cli", "python", "warudo", "ffmpeg", "ffprobe"}:
+            raw[key] = Path(value) if value else ""
     raw["project_root"] = Path(raw["project_root"])
     return raw
 

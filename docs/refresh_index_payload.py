@@ -256,14 +256,25 @@ def dive_cards(docs: dict[str, str], previous: list[dict]) -> list[dict]:
 
 def tool_cards(markdown: str, previous: list[dict]) -> list[dict]:
     old = {row["url"]: row for row in previous}
+    old_by_name = {row["name"]: row for row in previous}
+    rows = table_rows(markdown, 7)
+    is_seven = bool(rows)
+    if not rows:
+        rows = table_rows(markdown, 6)
     tools = []
-    for name, stage, required, version, purpose, link_text in table_rows(markdown, 6):
+    for row in rows:
+        if is_seven:
+            name, stage, required, install_mode, version, purpose, link_text = row
+        else:
+            name, stage, required, version, purpose, link_text = row
+            install_mode = ""
         urls = re.findall(r"https?://[^\s)>,]+", link_text)
         if not urls:
             continue
         url, *alternates = urls
-        entry = old.get(url, {})
-        tools.append(dict(id=entry.get("id", slug(name)), name=name, role=purpose, stages=stage,
+        entry = old.get(url) or old_by_name.get(name, {})
+        role_text = f"{purpose} [{install_mode}]" if install_mode else purpose
+        tools.append(dict(id=entry.get("id", slug(name)), name=name, role=role_text, stages=stage,
                           tested=version, required=required.startswith("Required"), accent=entry.get("accent", "blue"),
                           url=url, url_label=url, alt_url=alternates[0] if alternates else None,
                           alt_label=alternates[0] if alternates else None))

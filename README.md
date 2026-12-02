@@ -40,6 +40,24 @@
 
 ---
 
+## 环境依赖与平台支持
+
+| 软件 / 依赖 | 对应阶段 | 获取与安装方式 | 支持设备 |
+| --- | --- | --- | --- |
+| **Blender (4.2+ / 5.x)** | Stage 0C / 2 / 3（必选） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/365670/)（推荐） / [官网](https://www.blender.org/download/) | Windows · macOS · Linux |
+| **VRoid Studio** | Stage 0B 全新捏人（换装可跳过） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/1486350/)（推荐） / [官网](https://vroid.com/studio) | Windows · macOS |
+| **Warudo** | Stage 4 实机展示录制（可选） | **自行下载**（不自动下载）：[Steam](https://store.steampowered.com/app/2079120/) / [官网](https://warudo.app/) | **仅 Windows**（无 macOS 版） |
+| **VRM Add-on for Blender** | Stage 0C / 2 / 3（必选） | `--bootstrap` **静默安装**（Blender 就绪后） / [官方扩展](https://extensions.blender.org/add-ons/vrm/) | Windows · macOS · Linux |
+| **Python 3.11+ (`Pillow` / `NumPy`)** | 全流程编排与审计（必选） | 依赖包支持 `--bootstrap` **静默安装**（`pip`） / [Python 官网](https://www.python.org/downloads/) | Windows · macOS · Linux |
+| **Node.js 20+ & `tripo-cli`** | Stage 0A / 1A / 1B（必选） | `--bootstrap` **静默安装**（需自行配置 [Tripo API Key](https://platform.tripo3d.ai/api-keys)） | Windows · macOS · Linux |
+| **`vrm-ctl`** | Stage 0B 自动化桥接（全新捏人） | 有 Cargo 时 `--bootstrap` **自动编译安装** / [GitHub](https://github.com/baitouwuya/vrm-ctl) | Windows · macOS |
+| **FFmpeg + `ffprobe`** | Stage 4 视频编码与校验（可选） | `--bootstrap` **静默安装**（`winget` / `brew`） / [官网](https://ffmpeg.org/download.html) | Windows · macOS · Linux |
+
+> [!IMPORTANT]
+> **上手提示**：**Blender、VRoid Studio、Warudo** 体积较大且官网直连较慢，首次引导脚本**不会自动下载**，仅自动弹出 Steam 商店跳转供你自行安装。此外，由于 **Warudo 无 macOS 版本**，macOS 无法运行 Stage 4 实机录屏（无法完成全流程），但 **Stage 0–3 导出可直接使用的 VRM 1.0 模型**仍可独立运行；完整端到端体验推荐使用 **Windows 10/11**。
+
+---
+
 ## 这是什么？
 
 `vrm-avatar-factory` 是一套专为 AI 编程助手（Antigravity、Claude Code、Codex、Cursor 等）设计的**渐进式披露（Progressive-Disclosure）生产技能**：将 2D 角色立绘（二次元 / 风格化 / Q 版 Chibi）或已有 VRM 素体，端到端转化为**可直接上线 Warudo / Unity / VSeeFace 的生产级 VRM 1.0 模型**。
@@ -84,13 +102,17 @@ npx skills add baitouwuya/vrm-avatar-factory-skill
 | **Codex** | `~/.codex/skills/vrm-avatar-factory` |
 | **Cursor** | `.cursor/skills/vrm-avatar-factory` |
 
-### 首次运行环境探测（执行一次即可）
+### 首次运行环境探测与一键补齐（执行一次即可）
 
 ```bash
-python skills/vrm-avatar-factory/scripts/env_check.py
+# 仅只读体检（按需指定 --route full_new | reoutfit | qa_only，需录屏可加 --with-stage4）
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+
+# 一键引导：静默安装可自动装的依赖，并为 Blender / VRoid / Warudo 等桌面客户端自动弹出 Steam 商店跳转
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
 ```
 
-脚本会自动探测本机 Blender、VRM Add-on、`vrm-ctl`/`vroid-ctl`、Node.js、`tripo-cli`、Python（Pillow/NumPy）、FFmpeg 与 Warudo 路径，并写入已 gitignore 的 `skills/vrm-avatar-factory/config/env.json`。外部工具下载与配置指引见 [04-external-tools-setup.md](./skills/vrm-avatar-factory/references/04-external-tools-setup.md)。
+脚本会自动探测本机 Python（Pillow/NumPy 及可选 Stage 4 录屏包）、Blender 及 VRM Add-on、VRoid Studio、`vrm-ctl`/`vroid-ctl`、Node.js、`tripo-cli`（含鉴权状态）、FFmpeg/`ffprobe` 与 Warudo（支持自动扫描 Steam 多盘库），并写入已 gitignore 的 `skills/vrm-avatar-factory/config/env.json`。加入 `--bootstrap` 后，支持静默安装的组件（Pillow/NumPy、Blender 就绪后的 VRM Add-on、Node.js、`tripo-cli`、FFmpeg 等）会直接后台安装，Blender、VRoid Studio 与 Warudo 绝不自动下载，仅为你弹出 Steam 商店/网页入口。完整说明见 [04-external-tools-setup.md](./skills/vrm-avatar-factory/references/04-external-tools-setup.md)。
 
 ---
 

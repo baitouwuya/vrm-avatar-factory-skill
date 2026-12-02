@@ -23,9 +23,14 @@ Use this reference when executing stages, chaining commands, or deciding what ca
 
 Run the examples from the repo root. Set `SCRIPTS=skills/vrm-avatar-factory/scripts`, `SLUG` to the spec’s `slug`, and `WORK` to the avatar’s working directory.
 
-### Step 00 — One-Shot Host Environment Probe
+### Step 00 — One-Shot Host Environment Probe & First-Run Bootstrap
 ```bash
-python "$SCRIPTS/env_check.py"
+# 1) Read-only probe (route: full_new | reoutfit | qa_only; add --with-stage4 for Warudo)
+python "$SCRIPTS/env_check.py" --route full_new
+
+# 2) If missing tools are reported: silently install CLI/package tools and open Steam/download links for manual apps
+#    (Blender, VRoid Studio & Warudo are NEVER auto-downloaded; opens Steam store deep link instead)
+python "$SCRIPTS/env_check.py" --route full_new --bootstrap
 ```
 
 ### Step 01 — Stage 0A: Avatar-Only T-Pose Reference & Proportion Solve (`concurrency=1`)

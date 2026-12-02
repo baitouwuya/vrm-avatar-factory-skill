@@ -13,6 +13,24 @@ description: >-
 
 ---
 
+## 0. First-Run Environment Preflight & Auto-Bootstrap (Mandatory Before Stage 0A)
+
+Before starting any avatar build when `config/env.json` does not exist yet (or whenever a tool is missing on a fresh machine), **always** run [`scripts/env_check.py`](./scripts/env_check.py) first with the matching `--route` (`full_new`, `reoutfit`, or `qa_only`; add `--with-stage4` only if the user wants Warudo recording):
+
+```bash
+# Read-only probe first (prints JSON summary + human-readable missing tool checklist)
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+
+# One-shot bootstrap: silently install unattended tools + open Steam/download pages for manual apps
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
+```
+
+- **Silent auto-install (`--install-silent` / `--bootstrap`)**: Installs missing `pillow`/`numpy`, `VRM Add-on for Blender` (official Extension ZIP via `blender --command extension install-file`, once Blender is installed), `Node.js`, `tripo-cli` (`npm i -g`), `FFmpeg` (`--with-stage4`), Stage 4 Python packages (`glfw`, `SpoutGL`, `websocket-client`), and `vrm-ctl` (via `cargo install` when Rust/Cargo is present).
+- **Never auto-download Blender, VRoid Studio, or Warudo**: Large desktop installers / official direct downloads can be slow; leave all three for the user to install via **Steam** or official sites. Passing `--open-manual` / `--bootstrap` launches the Steam client deep link (`steam://store/365670` for Blender, `steam://store/1486350` for VRoid Studio, `steam://store/2079120` for Warudo) or falls back to the Steam Store web URL if Steam is not detected.
+- **Stop & guide on remaining missing items**: If `env_check.py` still exits non-zero (`manual_required` non-empty, or `tripo_auth` advisory triggered), present the missing tools, Steam/download links, and setup steps from [`references/04-external-tools-setup.md`](./references/04-external-tools-setup.md) clearly to the user and pause until installed, then re-run `env_check.py` to refresh `config/env.json`.
+
+---
+
 ## 1. Fast-Path Execution Topology (Target: 35–45 min)
 
 ```text

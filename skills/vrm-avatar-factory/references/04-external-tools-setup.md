@@ -1,25 +1,34 @@
 # External Tools & Host Environment Setup
 
-Run the bundled one-shot probe first to auto-detect installed binaries and write `skills/vrm-avatar-factory/config/env.json`:
+Run the bundled one-shot probe first to auto-detect installed binaries (including Blender VRM Add-on, Steam multi-drive libraries, `npm root -g`, and Stage 4 capture packages) and write `skills/vrm-avatar-factory/config/env.json`:
 
 ```bash
-python skills/vrm-avatar-factory/scripts/env_check.py
+# Read-only probe (choose --route full_new | reoutfit | qa_only; add --with-stage4 if recording in Warudo)
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new
+
+# First-run onboarding: silently install auto-installable tools + open Steam/download links for manual GUI apps
+python skills/vrm-avatar-factory/scripts/env_check.py --route full_new --bootstrap
 ```
+
+- **Silent auto-install (`--install-silent` / `--bootstrap`)**: Automatically installs `pillow`/`numpy`, `VRM Add-on for Blender` (official Extension ZIP via Blender CLI once Blender is installed), `Node.js`, `tripo-cli` (`npm install -g`), `FFmpeg`, Stage 4 Python packages (`--with-stage4`), and `vrm-ctl` (when `cargo` is available).
+- **Manual via Steam (`--open-manual` / `--bootstrap`)**: **Blender**, **VRoid Studio**, and **Warudo** are **never auto-downloaded** (official direct downloads can be slow). When missing and required by the chosen route, `env_check.py` opens the Steam client store page (`steam://store/365670` / `steam://store/1486350` / `steam://store/2079120`), or falls back to the Steam Store web URL if Steam is not installed.
+- **macOS Platform Note**: **Warudo is Windows-only** (no macOS release), so macOS cannot run Stage 4 live showcase recording or complete the full end-to-end pipeline; Stages 0–3 (VRoid sculpting, Tripo generation, Blender fitting/rigging/V5 physics/cel lookdev, and fresh-import VRM 1.0 QA) still work on macOS.
+- Use `--dry-run` with `--bootstrap` to preview what would be silently installed vs opened without modifying the host.
 
 ---
 
 ## Required & Optional Toolchain Matrix
 
-| Tool | Stage | Requirement | Tested Version | Purpose | Official Link |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Python + Pillow & NumPy** | All | Required | Python 3.11+ | Orchestration, image grids, overlays, proportion solver | https://www.python.org/downloads/ |
-| **Blender** | Stage 0C / 2 / 3 | Required | 5.3.0 (4.2+ compatible) | Headless fitting, stripping, rigging, SpringBone, MToon1 & QA | https://www.blender.org/download/ |
-| **VRM Add-on for Blender** | Stage 0C / 2 / 3 | Required | v4.10.5 (`saturday06`) | VRM 1.0 Humanoid, MToon1 & SpringBone import/export | https://github.com/saturday06/VRM-Addon-for-Blender |
-| **VRoid Studio** | Stage 0B | Required (Full-New) | Desktop / Steam | Base avatar sculpting, face/eye textures, 52 BlendShapes | https://vroid.com/studio |
-| **vrm-ctl (`vroid-ctl`)** | Stage 0B | Required (Full-New) | v0.3.0 | Native Rust CLI/MCP bridge driving VRoid Studio declaratively | https://github.com/baitouwuya/vrm-ctl |
-| **Node.js + `tripo-cli`** | Stage 0A / 1A / 1B | Required (3D Gen) | Node 20+ / `tripo-cli` 0.11.2 | Pixel-locked 2D turnaround, P2 clay, Smart UV & 4K/8K PBR | https://developers.tripo3d.ai/ · https://github.com/vast-enterprise/Tripo-API-CLI |
-| **Warudo** | Stage 4 | Optional | Steam Desktop | Live UniVRM 1.0 studio shading, 3-point lighting & Spout capture | https://warudo.app/ |
-| **FFmpeg + ffprobe** | Stage 4 | Optional | 6.x+ | MP4 encoding, review sheets, and center-stage output verification | https://ffmpeg.org/ |
+| Tool | Stage | Requirement | Install Mode | Tested Version | Purpose | Link / Steam |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Python + Pillow & NumPy** | All | Required | Silent (`pip`) | Python 3.11+ | Orchestration, image grids, overlays, proportion solver | https://www.python.org/downloads/ |
+| **Blender** | Stage 0C / 2 / 3 | Required | Manual (Steam / official; never auto-downloaded) | 5.3.0 (4.2+ compatible) | Headless fitting, stripping, rigging, SpringBone, MToon1 & QA | `steam://store/365670` · https://store.steampowered.com/app/365670/ (alt: https://www.blender.org/download/) |
+| **VRM Add-on for Blender** | Stage 0C / 2 / 3 | Required | Silent (`blender --command extension`) | v4.10.5 (`saturday06`) | VRM 1.0 Humanoid, MToon1 & SpringBone import/export | https://extensions.blender.org/add-ons/vrm/ · https://github.com/saturday06/VRM-Addon-for-Blender/releases |
+| **VRoid Studio** | Stage 0B | Required (`full_new`) | Manual (Steam redirect; never auto-downloaded) | Steam Desktop | Base avatar sculpting, face/eye textures, 52 BlendShapes | `steam://store/1486350` · https://store.steampowered.com/app/1486350/ (alt: https://vroid.com/studio) |
+| **vrm-ctl (`vroid-ctl`)** | Stage 0B | Required (`full_new`) | Silent if `cargo` exists, else Manual | v0.3.0 | Native Rust CLI/MCP bridge driving VRoid Studio declaratively | https://github.com/baitouwuya/vrm-ctl |
+| **Node.js + `tripo-cli`** | Stage 0A / 1A / 1B | Required (`full_new` / `reoutfit`) | Silent (`winget`/`brew` + `npm i -g`) | Node 20+ / `tripo-cli` 0.11.x | Pixel-locked 2D turnaround, P2 clay, Smart UV & 4K/8K PBR | https://nodejs.org/ · https://github.com/vast-enterprise/Tripo-API-CLI · API Keys: https://platform.tripo3d.ai/api-keys |
+| **Warudo** | Stage 4 | Optional (`--with-stage4`) | Manual (Steam redirect; never auto-downloaded) | Steam Desktop | Live UniVRM 1.0 studio shading, 3-point lighting & Spout capture | `steam://store/2079120` · https://store.steampowered.com/app/2079120/ (alt: https://warudo.app/) |
+| **FFmpeg + ffprobe** | Stage 4 | Optional (`--with-stage4`) | Silent (`winget` / `brew`) | 6.x+ | MP4 encoding, review sheets, and center-stage output verification | https://ffmpeg.org/download.html |
 
 ---
 
@@ -28,10 +37,12 @@ python skills/vrm-avatar-factory/scripts/env_check.py
 `config/env.json` is `.gitignore`d so machine-specific paths never leak into Git. If `env_check.py` misses a custom install path, set environment variables or edit `skills/vrm-avatar-factory/config/env.json` based on [`../templates/env.example.json`](../templates/env.example.json):
 
 - `BLENDER_PATH` — path to `blender.exe` / `blender`
+- `VROID_STUDIO_EXE` / `VROID_STUDIO_APP` — custom VRoid Studio executable/app path (Steam libraries are auto-scanned via `libraryfolders.vdf`)
 - `VRM_CTL_PATH` — path to `vrm-ctl.exe` / `vroid-ctl.exe`
 - `NODE_PATH` — path to `node.exe` / `node`
-- `TRIPO_CLI_JS` — path to `tripo-cli/dist/cli.js`
-- `WARUDO_ROOT` — Steam `Warudo` directory (optional)
+- `TRIPO_CLI_JS` — path to `tripo-cli/dist/cli.js` (auto-detected via `npm root -g`)
+- `TRIPO_API_KEY` — Tripo API key (or authenticate via `tripo login`)
+- `WARUDO_ROOT` — Steam `Warudo` directory (optional; auto-scanned via Steam `libraryfolders.vdf`)
 - `FFMPEG_PATH` — path to `ffmpeg` (optional)
 
 Set `config/env.json` → `python` to the Python executable with NumPy and Pillow. Stage 2 uses it for automatic thin-wall measurement and under-skirt texture repair if Blender lacks Pillow. Stage 3 uses the same fallback for the declared cavity audit.
